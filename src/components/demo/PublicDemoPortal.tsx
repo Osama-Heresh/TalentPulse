@@ -17,6 +17,7 @@ import { useLocale } from '@/src/contexts/LocaleContext';
 
 interface PublicDemoPortalProps {
   onExitDemo: () => void;
+  onReturnHome?: () => void;
 }
 
 type DemoTab =
@@ -34,11 +35,11 @@ type DemoTab =
   | 'integrations'
   | 'saas';
 
-export function PublicDemoPortal({ onExitDemo }: PublicDemoPortalProps) {
+export function PublicDemoPortal({ onExitDemo, onReturnHome }: PublicDemoPortalProps) {
   const { locale, setLocale, dir } = useLocale();
   const isAr = locale === 'ar';
 
-  const [viewMode, setViewMode] = useState<'landing' | 'demo'>('landing');
+  const [viewMode, setViewMode] = useState<'landing' | 'demo'>('demo');
   const [activeTab, setActiveTab] = useState<DemoTab>('executive-dashboard');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedDeptFilter, setSelectedDeptFilter] = useState('all');
@@ -367,20 +368,27 @@ export function PublicDemoPortal({ onExitDemo }: PublicDemoPortalProps) {
               <div className="flex items-center gap-3">
                 <button
                   type="button"
-                  onClick={() => setViewMode('landing')}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition cursor-pointer flex items-center gap-1"
+                  onClick={onReturnHome || (() => setViewMode('landing'))}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition cursor-pointer flex items-center gap-1.5"
+                  title={isAr ? 'العودة إلى الموقع التعريفي' : 'Return to main website'}
                 >
-                  <span>←</span>
-                  <span>{isAr ? 'نظرة عامة' : 'Overview'}</span>
+                  <span className={isAr ? 'rotate-180 inline-block' : 'inline-block'}>←</span>
+                  <span>{isAr ? 'الموقع التعريفي' : 'Main Website'}</span>
                 </button>
                 <div className="h-6 w-px bg-slate-200" />
-                <div className="flex items-center gap-2">
-                  <div className="h-8 w-8 rounded-lg bg-[#102B46] text-white flex items-center justify-center font-bold text-xs">
+                <button
+                  type="button"
+                  onClick={onReturnHome}
+                  className="flex items-center gap-2 text-start group cursor-pointer"
+                >
+                  <div className="h-8 w-8 rounded-lg bg-[#102B46] group-hover:bg-[#168B74] text-white flex items-center justify-center font-bold text-xs transition">
                     TP
                   </div>
                   <div>
                     <div className="flex items-center gap-1.5">
-                      <span className="font-bold text-[#102B46] text-sm">TalentPulse</span>
+                      <span className="font-bold text-[#102B46] text-sm group-hover:text-[#168B74] transition">
+                        TalentPulse
+                      </span>
                       <span className="px-1.5 py-0.2 rounded bg-emerald-50 text-[#168B74] border border-emerald-200 text-[9px] font-bold">
                         Demo
                       </span>
@@ -389,7 +397,7 @@ export function PublicDemoPortal({ onExitDemo }: PublicDemoPortalProps) {
                       {isAr ? APEX_DEMO_COMPANY.nameAr : APEX_DEMO_COMPANY.name} (1,248)
                     </p>
                   </div>
-                </div>
+                </button>
               </div>
 
               <div className="flex items-center gap-2">

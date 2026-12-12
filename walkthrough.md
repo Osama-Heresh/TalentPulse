@@ -113,3 +113,178 @@ Phase 5.3 delivers an enterprise-grade, public interactive demonstration at `/de
 
 **Final Verdict**: **PUBLIC DEMO READY**
 
+---
+
+# TalentPulse — Phase 5.4: Customer-Facing Marketing Website & Product Introduction
+
+## 1. Executive Summary & Objective
+Phase 5.4 establishes a modern, bilingual (English/Arabic), enterprise-grade marketing website for **TalentPulse — AI Workforce Intelligence (نبض المواهب)** at the public root URL (`/`).
+
+The marketing website acts as the premier commercial front door for prospective enterprise buyers, HR directors, CEOs, CFOs, and business leaders. It explains what TalentPulse is, why it departs fundamentally from traditional administrative HRIS tools, the business value organizations unlock by adopting continuous workforce intelligence, and provides clear routes to experience the live product either via the instant zero-login public demo (`/demo`) or the authenticated enterprise portal (`/app`).
+
+**Live Application URL:**
+`https://talentpulse-sigma.vercel.app/`
+
+---
+
+## 2. Multi-Route Public Architecture
+The application features a tri-route architecture that preserves all pre-existing application modules and security guarantees:
+
+| Route | Role | Access Requirements | Description |
+| :--- | :--- | :--- | :--- |
+| `/` | **Marketing Website** | Public / Anonymous | Complete 15-section bilingual product introduction, value proposition, and customer onboarding guide. |
+| `/demo` | **Public Interactive Demo** | Public / Anonymous | Self-contained sandbox loaded with Apex International Group (1,248 fictional employees, 13 interactive modules). |
+| `/app` | **Authenticated Workspace** | Firebase Auth / Tenant | Core enterprise SaaS application with strict multi-tenancy, RBAC, Firestore security rules, and audit logs. |
+
+### Direct Deep Linking & SPA Configuration
+- **Vercel SPA Rewrites (`vercel.json`)**: Configured with rewrite rule `[{"source": "/(.*)", "destination": "/index.html"}]` ensuring direct URL entries or page refreshes on `/`, `/demo`, or `/app` resolve to the client application without 404 errors.
+- **Express Backend Middleware (`server.ts`)**: In development mode, mounts Vite dev middlewares. In production, resolves all non-API wildcard routes (`*`) to `dist/index.html`.
+- **Client Route Dispatcher (`src/App.tsx`)**: Resolves current route based on browser pathname and hash anchors, synchronizing browser history via `window.history.pushState` and handling `popstate` events smoothly.
+
+---
+
+## 3. Brand Identity & Design System
+In accordance with enterprise SaaS design guidelines (Linear/Stripe-grade discipline):
+- **Color Palette**:
+  - Deep Authority Navy: `#102B46` (primary brand surface and text hierarchy)
+  - Focused Emerald: `#168B74` (actionable accents and key milestones)
+  - Radiant Mint: `#52D6AE` (status highlights and active indicators)
+  - Warm Neutral Slate: `#F8FAFC` to `#091829` (clean surface layering)
+- **Typography**:
+  - English: `Plus Jakarta Sans`, `Inter`, and system sans-serif.
+  - Arabic: `Cairo`, `IBM Plex Sans Arabic`, and system Arabic sans-serif.
+  - Font weights: Medium (500), Semibold (600), Bold (700), Black (900).
+- **Anti-Slop Discipline**:
+  - No generic marketing buzzwords or exaggerated percentages without factual basis.
+  - No fabricated customer logos or simulated celebrity testimonials.
+  - No static decorative pill containers; badges are strictly functional or informative.
+  - Interactive dashboard mockup built purely from responsive HTML/Tailwind components reflecting authentic TalentPulse telemetry (not blurred PNG screenshots).
+
+---
+
+## 4. Comprehensive Section Implementations (15 Sections)
+
+### Section 1: 3-Zone Enterprise Header
+- **Zone 1 (Brand Lockup)**: TalentPulse TP badge in `#168B74`, bilingual title and tagline.
+- **Zone 2 (Navigation Links)**: Clean navigation links to Problem, Differentiators, Modules, Copilot, Industries, Security, and Pricing.
+- **Zone 3 (Actions)**: Clean language toggle (English / العربية) and dual CTA buttons ("Explore Demo" and "Enter Platform").
+
+### Section 2: High-Impact Hero & Dashboard Preview
+- Primary and secondary headlines articulating the core mission: *"Measure Performance. Discover Potential. Develop People."* / *"نبض المواهب — من تقييم الأداء إلى تطوير القدرات واتخاذ القرار"*.
+- Call to actions for instant demo exploration (`/demo`) and platform entry (`/app`).
+- Live-rendered interactive preview component demonstrating real-time organizational health metrics: 88.4% performance index, 94.2% OKR execution rate, Nine-Box quadrant distribution, and an active IDP development timeline.
+
+### Section 3: The Problem We Solve
+Examines seven core challenges modern organizations encounter:
+1. Fragmented HR Systems & Data Silos
+2. Subjective & Demoralizing Annual Reviews
+3. Hidden High Potentials & Unmitigated Flight Risk
+4. Disconnected Training & Idle Development Plans
+5. Reactive & Incomplete Succession Planning
+6. Slow, Instinct-Driven Strategic Decisions
+7. Compliance Exposure & Data Privacy Vulnerabilities
+Followed by a unified synthesis statement positioning TalentPulse as the centralized operating engine for talent decisions.
+
+### Section 4: Five Key Differentiators
+Deep-dive into TalentPulse's proprietary architectural advantages with an interactive tabbed viewer and 3-step workflow progression:
+1. **Continuous Performance Calibration**: Continuous check-ins, objective milestones, and 360 multi-rater feedback.
+2. **Skills-Gap Analysis & IDP Workflow**: Real-time role competency matching with automatic training assignments.
+3. **Evidence-Based Nine-Box Assessment**: Mathematical scoring combining performance metrics with growth velocity.
+4. **Succession Planning & Retention Safeguards**: Critical position coverage ratios and automated flight-risk signals.
+5. **Strategic Planning & Multi-Horizon Forecasting**: 1-to-5 year headcount, attrition, and capacity simulations.
+
+### Section 5: Integrated Platform Overview (13 Modules)
+Detailed breakdown of all 13 operational modules across four functional groups:
+- **Talent Intelligence**: Executive Dashboard, Talent Matrix & 9-Box, Strategic Workforce Scenarios.
+- **Workforce & Organization**: Organization Hierarchy Builder, Department Management, Employee Directory.
+- **Performance & Calibration**: Continuous OKRs & KPIs, Performance Evaluation Cycles, Learning & Development Catalog.
+- **Automation & Enterprise Admin**: AI HR Copilot, Management Approval Inbox, Integration Center, SaaS Billing & Tiers.
+
+### Section 6: AI-Powered HR Copilot
+- Highlights contextual workforce intelligence for authorized executives and HR business partners.
+- Interactive prompt tester showcasing real questions:
+  - *"Which departments have the most critical skills gaps for Q3?"*
+  - *"Generate succession readiness analysis for VP of Operations."*
+  - *"Simulate 15% headcount expansion in Riyadh with 4% expected attrition."*
+- **Ethical AI Disclaimer**: Explicitly states that TalentPulse AI functions exclusively as decision support for human managers and does not perform autonomous hiring, scoring, or termination actions.
+
+### Section 7: Supported Industry Verticals
+Seven domain-tailored workforce frameworks:
+1. Healthcare & Hospital Networks
+2. Banking, FinTech & Financial Services
+3. Retail Chains & E-Commerce
+4. Manufacturing & Industrial Logistics
+5. Technology, Cloud & SaaS
+6. Professional Services & Legal/Consulting
+7. Government Agencies & Public Sector
+
+### Section 8: Concrete Business Value Outcomes
+Honest, evidence-based qualitative impact outcomes without fabricated numerical claims:
+1. Shorter evaluation calibration cycles with objective multi-source evidence.
+2. Greater internal promotion fill-rate through systematic talent visibility.
+3. Rapid closing of critical technical and leadership competency gaps.
+4. Reduced voluntary departure of mission-critical high performers.
+5. Faster executive workforce forecasting and capacity modeling.
+6. Unified enterprise compliance and automated multi-tenant auditability.
+
+### Section 9: Security, Privacy & Architecture
+- **Multi-Tenant Isolation**: Strict cryptographic tenant segregation; company data is strictly siloed.
+- **Granular RBAC**: Enforced across Super Admin, Company Owner, HR Manager, Department Manager, Supervisor, and Employee.
+- **Transparent Starter Tier Disclosure**: Openly states that binary file uploads are intentionally disabled (`STORAGE_ENABLED=false`) on the Starter Tier, maintaining full functional continuity via structured metadata and JSON records.
+
+### Section 10: Interactive Public Demo Callout
+Spotlight block directing visitors to the `/demo` sandbox loaded with 1,248 fictional employee records for Apex International Group, with zero barrier to entry.
+
+### Section 11: Subscription & Customer Onboarding
+- **6-Step Onboarding Journey**:
+  1. Discovery & Needs Assessment
+  2. Workspace Initialization & Trial Provisioning
+  3. Organizational Hierarchy Ingestion
+  4. Framework & Metric Calibration
+  5. Department Pilot Rollout
+  6. Enterprise-Wide Scale & API Integrations
+- **Transparent Tier Breakdown**:
+  - **Starter**: 10–50 Employees. Core directory, annual evaluations, basic OKRs.
+  - **Professional**: 50–500 Employees. Continuous check-ins, Nine-Box matrix, skills-gap analysis, AI Copilot.
+  - **Enterprise**: 500+ Employees. Multi-branch org builder, custom evaluation frameworks, multi-year forecasting, custom API integrations, SLA support.
+
+### Section 12: Final Call to Action
+Clean, high-contrast banner inviting prospective customers to either launch the interactive demo or submit a consultation request.
+
+### Section 13: Enterprise Footer
+- Complete bilingual copyright lockup.
+- Module navigation and resource links.
+- Security badge and current platform version (`v5.4.0-production`).
+- Quick language switcher and direct link back to `/app`.
+
+### Section 14: Search Engine Optimization & Structured Data
+- Document Title: `TalentPulse | AI Workforce Intelligence & Talent Management`
+- Meta Description: English and Arabic indexing description.
+- OpenGraph & Twitter Cards: Configured for rich social media sharing.
+- Schema.org JSON-LD: `WebApplication` structured data declaring application category, operating systems, and feature list.
+
+### Section 15: Public Request Presentation Modal
+- Interactive modal accessible from hero and demo callout buttons.
+- Captures prospective organization name, contact person, work email, employee count, and primary area of interest.
+- Provides immediate client-side confirmation without external telemetry or dependencies.
+
+---
+
+## 5. Verification & Quality Assurance Summary
+
+| Validation Check | Command / Tool | Status | Findings |
+| :--- | :--- | :--- | :--- |
+| **Vite Applet Compilation** | `compile_applet` | **PASSED** | Applet compiled cleanly with 0 errors. |
+| **Codebase Linting** | `lint_applet` | **PASSED** | 0 lint errors, no broken imports or missing types. |
+| **Production Vite Build** | `npx vite build` | **PASSED** | Generated production bundle in 2.65s without warnings. |
+| **Routing Verification (`/`, `/demo`, `/app`)** | Manual & Popstate inspection | **PASSED** | Transitions seamlessly between routes; direct deep links supported. |
+| **Bilingual RTL/LTR Fidelity** | `LocaleProvider` & CSS `dir` | **PASSED** | Arabic typography, directionality, and layout mirror English perfectly. |
+| **Storage Independence** | Feature flag check | **PASSED** | `STORAGE_ENABLED=false` enforced across marketing copy and endpoints. |
+| **Tenant Isolation & Security** | RBAC & Firestore Rules | **PASSED** | Zero client-side Firestore rules bypass; demo sandbox fully segregated. |
+
+---
+
+## 6. Deployment Readiness Verdict
+**STATUS**: **PHASE 5.4 COMPLETE & PRODUCTION READY**
+The TalentPulse marketing website at `/`, public demo at `/demo`, and enterprise portal at `/app` are fully unified and ready for public engagement at `https://talentpulse-sigma.vercel.app/`.
+

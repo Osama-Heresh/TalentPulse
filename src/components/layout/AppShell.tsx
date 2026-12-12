@@ -34,6 +34,7 @@ interface AppShellProps {
   onSelectModule: (id: NavModuleId) => void;
   onStartNewCompany: () => void;
   onOpenPlatformConsole?: () => void;
+  onReturnHome?: () => void;
   notifications: CompanyNotification[];
   onMarkNotificationRead: (id: string) => void;
   children: React.ReactNode;
@@ -44,6 +45,7 @@ export function AppShell({
   onSelectModule,
   onStartNewCompany,
   onOpenPlatformConsole,
+  onReturnHome,
   notifications,
   onMarkNotificationRead,
   children,
@@ -421,6 +423,12 @@ export function AppShell({
                 <DropdownMenuItem onClick={onStartNewCompany}>
                   {t.topbar.newCompany}
                 </DropdownMenuItem>
+                {onReturnHome && (
+                  <DropdownMenuItem onClick={onReturnHome}>
+                    <Globe className="h-4 w-4" />
+                    {locale === 'ar' ? 'الموقع التعريفي الرئيسي' : 'Marketing Website'}
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={signOut} className="text-red-600 focus:text-red-700">
                   <LogOut className="h-4 w-4" />

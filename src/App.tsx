@@ -112,8 +112,9 @@ import { IntegrationCenterModule } from '@/src/components/modules/integration/In
 import { StrategicWorkforceModule } from '@/src/components/modules/analytics/StrategicWorkforceModule';
 import { CompanyOnboarding } from '@/src/components/onboarding/CompanyOnboarding';
 import { PublicDemoPortal } from '@/src/components/demo/PublicDemoPortal';
+import { MarketingLandingPage } from '@/src/components/marketing/MarketingLandingPage';
 
-function WorkspaceRouter() {
+function WorkspaceRouter({ onReturnToMarketing }: { onReturnToMarketing?: () => void }) {
   const {
     authReady,
     firebaseUser,
@@ -798,34 +799,79 @@ function WorkspaceRouter() {
       onOpenPlatformConsole={() => setShowPlatformConsole(true)}
       notifications={visibleNotifications}
       onMarkNotificationRead={handleMarkNotificationRead}
+      onReturnHome={onReturnToMarketing}
     >
       <div dir={dir}>{renderModule()}</div>
     </AppShell>
   );
 }
 
+type AppRoute = 'marketing' | 'demo' | 'app';
+
+function resolveAppRoute(): AppRoute {
+  if (typeof window === 'undefined') return 'marketing';
+  const path = window.location.pathname.toLowerCase();
+  const hash = window.location.hash.toLowerCase();
+
+  // Public interactive demo: /demo or #demo
+  if (path === '/demo' || path.startsWith('/demo/') || hash === '#demo') {
+    return 'demo';
+  }
+
+  // Authenticated workspace: /app, /login, /register, /auth, or #app
+  if (
+    path === '/app' ||
+    path.startsWith('/app/') ||
+    hash === '#app' ||
+    path === '/login' ||
+    path === '/register' ||
+    path === '/auth'
+  ) {
+    return 'app';
+  }
+
+  // Default: Public marketing homepage at /
+  return 'marketing';
+}
+
 export default function App() {
-  const [isDemoRoute, setIsDemoRoute] = useState(
-    window.location.pathname === '/demo' || window.location.hash === '#demo',
-  );
+  const [route, setRoute] = useState<AppRoute>(resolveAppRoute);
 
   useEffect(() => {
     const handlePopState = () => {
-      setIsDemoRoute(window.location.pathname === '/demo' || window.location.hash === '#demo');
+      setRoute(resolveAppRoute());
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  if (isDemoRoute) {
+  const navigateTo = (target: AppRoute, pathUrl: string) => {
+    window.history.pushState({}, '', pathUrl);
+    setRoute(target);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  if (route === 'demo') {
     return (
       <LocaleProvider>
         <ErrorBoundary>
           <PublicDemoPortal
-            onExitDemo={() => {
-              window.history.pushState({}, '', '/');
-              setIsDemoRoute(false);
-            }}
+            onExitDemo={() => navigateTo('app', '/app')}
+            onReturnHome={() => navigateTo('marketing', '/')}
+          />
+          <Toaster position="top-center" richColors />
+        </ErrorBoundary>
+      </LocaleProvider>
+    );
+  }
+
+  if (route === 'marketing') {
+    return (
+      <LocaleProvider>
+        <ErrorBoundary>
+          <MarketingLandingPage
+            onNavigateToDemo={() => navigateTo('demo', '/demo')}
+            onNavigateToApp={() => navigateTo('app', '/app')}
           />
           <Toaster position="top-center" richColors />
         </ErrorBoundary>
@@ -837,7 +883,7 @@ export default function App() {
     <LocaleProvider>
       <ErrorBoundary>
         <AuthProvider>
-          <WorkspaceRouter />
+          <WorkspaceRouter onReturnToMarketing={() => navigateTo('marketing', '/')} />
           <Toaster position="top-center" richColors />
         </AuthProvider>
       </ErrorBoundary>
