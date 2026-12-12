@@ -1,0 +1,6 @@
+{
+  "name": "TalentPulse — AI Workforce Intelligence",
+  "description": "Bilingual multi-tenant enterprise SaaS platform for AI-powered employee performance evaluation and workforce development.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

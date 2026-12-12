@@ -1,0 +1,2928 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================
+    // Global Hardened Primitives
+    // =========================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]*$');
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isSuperAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'myflyai@gmail.com'
+      );
+    }
+
+    function isCompanyMember(companyId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/members/$(request.auth.uid));
+    }
+
+    function getCompanyMember(companyId) {
+      return get(/databases/$(database)/documents/companies/$(companyId)/members/$(request.auth.uid)).data;
+    }
+
+    function isCompanyActiveMember(companyId) {
+      return isCompanyMember(companyId) && getCompanyMember(companyId).status == 'active';
+    }
+
+    function hasCompanyRole(companyId, roles) {
+      let member = getCompanyMember(companyId);
+      return isCompanyMember(companyId) &&
+        member.status == 'active' &&
+        member.role in roles;
+    }
+
+    function isCompanyAdmin(companyId) {
+      return hasCompanyRole(companyId, ['super_admin', 'company_owner', 'hr_manager']);
+    }
+
+    function isCompanyManager(companyId) {
+      return hasCompanyRole(companyId, ['super_admin', 'company_owner', 'hr_manager', 'dept_manager']);
+    }
+
+    function isCompanyLeadershipOrSupervisor(companyId) {
+      return hasCompanyRole(companyId, ['super_admin', 'company_owner', 'hr_manager', 'dept_manager', 'supervisor']);
+    }
+
+    function isPlatformRole(roles) {
+      let p = get(/databases/$(database)/documents/platformAdmins/$(request.auth.uid)).data;
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/platformAdmins/$(request.auth.uid)) &&
+        p.active == true &&
+        p.role in roles;
+    }
+
+    function isPlatformStaff() {
+      return isPlatformRole(['platform_owner', 'platform_admin', 'billing_admin', 'support_admin', 'platform_analyst']) || isSuperAdmin();
+    }
+
+    function isPlatformBilling() {
+      return isPlatformRole(['platform_owner', 'platform_admin', 'billing_admin']) || isSuperAdmin();
+    }
+
+    function isPhase4AdminSubcol(subcol) {
+      return subcol in ['integrationConnectors', 'apiKeys', 'webhooks', 'ssoConfig', 'erpConfig', 'lmsConfigs', 'workforceCostSummaries', 'syncJobs', 'dataImportJobs', 'backgroundJobs', 'webhookDeliveries'];
+    }
+
+    // =========================================================
+    // Validation Blueprints (Anti-Update-Gap)
+    // =========================================================
+    function isValidAdminUser(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        data.uid == userId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'preferredLocale', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'photoUrl', 'preferredLocale', 'activeCompanyId', 'createdAt', 'updatedAt']) &&
+        data.uid == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+        data.preferredLocale is string && data.preferredLocale in ['en', 'ar'] &&
+        (!('activeCompanyId' in data) || isValidOptionalId(data.activeCompanyId)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'phone', 'updatedAt']) &&
+        data.uid == userId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserMembershipPointer(data, userId, companyId) {
+      return data.keys().hasAll(['companyId', 'userId', 'role', 'companyName', 'industry', 'status', 'joinedAt']) &&
+        data.keys().hasOnly(['companyId', 'userId', 'role', 'companyName', 'companyNameAr', 'industry', 'status', 'joinedAt']) &&
+        data.companyId == companyId &&
+        data.userId == userId &&
+        data.role is string && data.role in ['super_admin', 'company_owner', 'hr_manager', 'dept_manager', 'supervisor', 'employee'] &&
+        data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 120 &&
+        (!('companyNameAr' in data) || (data.companyNameAr is string && data.companyNameAr.size() <= 120)) &&
+        data.industry is string && data.industry in ['healthcare', 'education', 'manufacturing', 'construction', 'finance', 'hospitality', 'trade', 'technology'] &&
+        data.status is string && data.status in ['active', 'invited', 'suspended'] &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidCompany(data, companyId) {
+      return data.keys().hasAll(['id', 'name', 'emailDomain', 'country', 'industry', 'size', 'ownerId', 'subscriptionTier', 'status', 'onboardingCompleted', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'nameAr', 'website', 'emailDomain', 'country', 'industry', 'size', 'logoUrl', 'ownerId', 'subscriptionTier', 'status', 'onboardingCompleted', 'createdAt', 'updatedAt']) &&
+        data.id == companyId &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        (!('nameAr' in data) || (data.nameAr is string && data.nameAr.size() <= 120)) &&
+        (!('website' in data) || (data.website is string && data.website.size() <= 200)) &&
+        data.emailDomain is string && data.emailDomain.size() >= 3 && data.emailDomain.size() <= 120 &&
+        data.country is string && data.country.size() >= 2 && data.country.size() <= 80 &&
+        data.industry is string && data.industry in ['healthcare', 'education', 'manufacturing', 'construction', 'finance', 'hospitality', 'trade', 'technology'] &&
+        data.size is string && data.size in ['50-100', '101-250', '251-500', '501-1000', '1000+'] &&
+        (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 500)) &&
+        data.ownerId is string && isValidId(data.ownerId) &&
+        data.subscriptionTier is string && data.subscriptionTier in ['trial', 'growth', 'starter', 'business', 'professional', 'enterprise'] &&
+        data.status is string && data.status in ['active', 'suspended'] &&
+        data.onboardingCompleted is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCompanyMember(data, companyId, memberUid) {
+      return data.keys().hasAll(['userId', 'companyId', 'displayName', 'role', 'status', 'joinedAt', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'companyId', 'displayName', 'role', 'departmentId', 'jobTitle', 'status', 'joinedAt', 'updatedAt']) &&
+        data.userId == memberUid &&
+        data.companyId == companyId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.role is string && data.role in ['super_admin', 'company_owner', 'hr_manager', 'dept_manager', 'supervisor', 'employee'] &&
+        (!('departmentId' in data) || isValidOptionalId(data.departmentId)) &&
+        (!('jobTitle' in data) || (data.jobTitle is string && data.jobTitle.size() <= 120)) &&
+        data.status is string && data.status in ['active', 'invited', 'suspended'] &&
+        data.joinedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBranch(data, companyId, branchId) {
+      return data.keys().hasAll(['id', 'companyId', 'name', 'code', 'country', 'city', 'isHeadquarters', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'companyId', 'name', 'nameAr', 'code', 'country', 'city', 'isHeadquarters', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.id == branchId &&
+        data.companyId == companyId &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        (!('nameAr' in data) || data.nameAr is string) &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 24 && data.code.matches('^[A-Z0-9_\\-]+$') &&
+        data.country is string && data.country.size() >= 2 &&
+        data.city is string && data.city.size() >= 1 &&
+        data.isHeadquarters is bool &&
+        data.status is string && data.status in ['active', 'archived'] &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkflowEvent(data, companyId, eventId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'eventKey', 'eventType', 'category', 'priority',
+          'status', 'title', 'summary', 'entityType', 'entityId',
+          'recipientUids', 'targetModule', 'triggerDate', 'triggeredByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'eventKey', 'eventType', 'category', 'priority',
+          'status', 'title', 'titleAr', 'summary', 'summaryAr', 'entityType',
+          'entityId', 'departmentId', 'employeeId', 'recipientUids',
+          'targetModule', 'dueDate', 'triggerDate', 'triggeredByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id == eventId &&
+        data.companyId == companyId &&
+        data.eventKey is string && data.eventKey.size() >= 3 && data.eventKey.size() <= 180 &&
+        data.eventType is string && data.eventType in [
+          'evaluation_cycle_created', 'evaluation_deadline_approaching', 'evaluation_overdue',
+          'self_assessment_submitted', 'manager_evaluation_submitted', 'evaluation_returned',
+          'evaluation_approved', 'objective_overdue', 'task_awaiting_approval',
+          'idp_awaiting_approval', 'employee_acknowledgment_pending',
+          'training_deadline_approaching', 'training_overdue',
+          'certificate_awaiting_verification', 'succession_review_due',
+          'critical_position_no_successor'
+        ] &&
+        data.category is string && data.category in [
+          'evaluations', 'objectives_kpis', 'tasks', 'learning_development',
+          'talent_succession', 'hr_approvals', 'system_announcements'
+        ] &&
+        data.priority is string && data.priority in ['low', 'medium', 'high', 'urgent'] &&
+        data.status is string && data.status in ['triggered', 'notified', 'acknowledged', 'resolved', 'suppressed'] &&
+        data.title is string && data.title.size() >= 1 &&
+        (!('titleAr' in data) || data.titleAr is string) &&
+        data.summary is string && data.summary.size() >= 1 &&
+        (!('summaryAr' in data) || data.summaryAr is string) &&
+        data.entityType is string && data.entityType.size() >= 1 &&
+        data.entityId is string && data.entityId.size() >= 1 &&
+        (!('departmentId' in data) || isValidOptionalId(data.departmentId)) &&
+        (!('employeeId' in data) || isValidOptionalId(data.employeeId)) &&
+        isBoundedStringList(data.recipientUids, 50) &&
+        data.targetModule is string && data.targetModule.size() >= 1 &&
+        (!('dueDate' in data) || data.dueDate is string) &&
+        data.triggerDate is string && data.triggerDate.size() >= 8 &&
+        data.triggeredByUid is string && isValidId(data.triggeredByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReminderConfig(data, companyId, configId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'scope', 'enabled', 'rules', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'scope', 'departmentId', 'departmentName',
+          'enabled', 'rules', 'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == configId &&
+        data.companyId == companyId &&
+        data.scope is string && data.scope in ['company_default', 'department_override'] &&
+        (!('departmentId' in data) || isValidOptionalId(data.departmentId)) &&
+        (!('departmentName' in data) || (data.departmentName is string && data.departmentName.size() <= 140)) &&
+        data.enabled is bool &&
+        data.rules is list && data.rules.size() >= 1 && data.rules.size() <= 12 && data.rules[0] is map &&
+        data.updatedBy is string && isValidId(data.updatedBy) &&
+        (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 120)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotificationPreference(data, companyId, prefId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'scope', 'enabledCategories', 'minimumPriority',
+          'inAppEnabled', 'externalChannelPreference', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'scope', 'targetRole', 'userId', 'enabledCategories',
+          'minimumPriority', 'inAppEnabled', 'externalChannelPreference',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == prefId &&
+        data.companyId == companyId &&
+        data.scope is string && data.scope in ['role_policy', 'user_preference'] &&
+        (!('targetRole' in data) || (data.targetRole is string && data.targetRole in ['super_admin', 'company_owner', 'hr_manager', 'dept_manager', 'supervisor', 'employee'])) &&
+        (!('userId' in data) || isValidOptionalId(data.userId)) &&
+        isBoundedStringList(data.enabledCategories, 15) &&
+        data.minimumPriority is string && data.minimumPriority in ['low', 'medium', 'high', 'urgent'] &&
+        data.inAppEnabled is bool &&
+        data.externalChannelPreference is string && data.externalChannelPreference in ['none', 'email_when_configured', 'sms_when_configured'] &&
+        data.updatedBy is string && isValidId(data.updatedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidManagementBriefing(data, companyId, briefingId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'cadence', 'periodLabel', 'periodStart', 'periodEnd',
+          'title', 'executiveNarrative', 'metricsSnapshot', 'dataSourcesUsed',
+          'status', 'aiAssisted', 'generatedBy', 'generatedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'cadence', 'periodLabel', 'periodStart', 'periodEnd',
+          'departmentId', 'departmentName', 'title', 'titleAr', 'executiveNarrative',
+          'executiveNarrativeAr', 'metricsSnapshot', 'dataSourcesUsed', 'status',
+          'aiAssisted', 'modelUsed', 'generatedBy', 'generatedByName',
+          'approvedBy', 'approvedByName', 'approvedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == briefingId &&
+        data.companyId == companyId &&
+        data.cadence is string && data.cadence in ['daily', 'weekly', 'monthly', 'quarterly'] &&
+        data.periodLabel is string && data.periodStart is string && data.periodEnd is string &&
+        (!('departmentId' in data) || isValidOptionalId(data.departmentId)) &&
+        (!('departmentName' in data) || data.departmentName is string) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 200 &&
+        (!('titleAr' in data) || data.titleAr is string) &&
+        data.executiveNarrative is string &&
+        (!('executiveNarrativeAr' in data) || data.executiveNarrativeAr is string) &&
+        data.metricsSnapshot is map &&
+        isBoundedStringList(data.dataSourcesUsed, 20) &&
+        data.status is string && data.status in ['draft', 'approved'] &&
+        data.aiAssisted is bool &&
+        (!('modelUsed' in data) || data.modelUsed is string) &&
+        data.generatedBy is string && isValidId(data.generatedBy) &&
+        data.generatedByName is string &&
+        (!('approvedBy' in data) || isValidOptionalId(data.approvedBy)) &&
+        (!('approvedByName' in data) || data.approvedByName is string) &&
+        (!('approvedAt' in data) || data.approvedAt is string) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDepartment(data, companyId, departmentId) {
+      return data.keys().hasAll(['id', 'companyId', 'name', 'code', 'headcountTarget', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'name', 'nameAr', 'code', 'description',
+          'parentDepartmentId', 'branchId', 'unitType',
+          'headcountTarget', 'currentHeadcount', 'managerName', 'managerEmployeeId',
+          'status', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == departmentId &&
+        data.companyId == companyId &&
+        data.name is string && data.name.size() >= 2 &&
+        (!('nameAr' in data) || data.nameAr is string) &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 24 && data.code.matches('^[A-Z0-9_\\-]+$') &&
+        (!('description' in data) || data.description is string) &&
+        (!('parentDepartmentId' in data) || (
+          isValidOptionalId(data.parentDepartmentId) &&
+          data.parentDepartmentId != departmentId &&
+          (data.parentDepartmentId == '' || exists(/databases/$(database)/documents/companies/$(companyId)/departments/$(data.parentDepartmentId)))
+        )) &&
+        (!('branchId' in data) || (
+          isValidOptionalId(data.branchId) &&
+          (data.branchId == '' || exists(/databases/$(database)/documents/companies/$(companyId)/branches/$(data.branchId)))
+        )) &&
+        (!('unitType' in data) || (data.unitType is string && data.unitType in ['department', 'subdepartment', 'org_unit', 'team'])) &&
+        data.headcountTarget is int && data.headcountTarget >= 0 &&
+        (!('currentHeadcount' in data) || (data.currentHeadcount is int && data.currentHeadcount >= 0)) &&
+        (!('managerName' in data) || data.managerName is string) &&
+        (!('managerEmployeeId' in data) || (
+          isValidOptionalId(data.managerEmployeeId) &&
+          (data.managerEmployeeId == '' || exists(/databases/$(database)/documents/companies/$(companyId)/employees/$(data.managerEmployeeId)))
+        )) &&
+        data.status is string && data.status in ['active', 'archived'] &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPosition(data, companyId, positionId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'title', 'code', 'departmentId', 'jobFamily', 'jobLevel',
+          'approvedCount', 'occupiedCount', 'requiredExperienceYears',
+          'aiGenerated', 'approvalStatus', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'title', 'titleAr', 'code', 'departmentId', 'jobFamily', 'jobLevel',
+          'reportsToPositionId', 'approvedCount', 'occupiedCount', 'jobPurpose',
+          'responsibilities', 'dailyDuties', 'requiredQualifications', 'requiredExperienceYears',
+          'technicalCompetencies', 'behavioralCompetencies', 'certifications', 'requiredSkills',
+          'kpis', 'evaluationWeights', 'aiGenerated', 'approvalStatus', 'approvedBy',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == positionId &&
+        data.companyId == companyId &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+        (!('titleAr' in data) || (data.titleAr is string && data.titleAr.size() <= 140)) &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9_\\-]+$') &&
+        isValidId(data.departmentId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/departments/$(data.departmentId)) &&
+        data.jobFamily is string && data.jobFamily.size() >= 1 && data.jobFamily.size() <= 100 &&
+        data.jobLevel is string && data.jobLevel in ['entry', 'specialist', 'senior', 'lead', 'manager', 'director', 'executive'] &&
+        (!('reportsToPositionId' in data) || (
+          isValidOptionalId(data.reportsToPositionId) &&
+          data.reportsToPositionId != positionId &&
+          (data.reportsToPositionId == '' || exists(/databases/$(database)/documents/companies/$(companyId)/positions/$(data.reportsToPositionId)))
+        )) &&
+        data.approvedCount is int && data.approvedCount >= 0 && data.approvedCount <= 10000 &&
+        data.occupiedCount is int && data.occupiedCount >= 0 && data.occupiedCount <= 10000 &&
+        (!('jobPurpose' in data) || data.jobPurpose is string) &&
+        (!('responsibilities' in data) || isBoundedStringList(data.responsibilities, 15)) &&
+        (!('dailyDuties' in data) || isBoundedStringList(data.dailyDuties, 15)) &&
+        (!('requiredQualifications' in data) || isBoundedStringList(data.requiredQualifications, 15)) &&
+        data.requiredExperienceYears is int && data.requiredExperienceYears >= 0 && data.requiredExperienceYears <= 60 &&
+        (!('technicalCompetencies' in data) || isBoundedStringList(data.technicalCompetencies, 20)) &&
+        (!('behavioralCompetencies' in data) || isBoundedStringList(data.behavioralCompetencies, 20)) &&
+        (!('certifications' in data) || isBoundedStringList(data.certifications, 15)) &&
+        (!('requiredSkills' in data) || isBoundedStringList(data.requiredSkills, 25)) &&
+        (!('kpis' in data) || (data.kpis is list && data.kpis.size() <= 12 && (data.kpis.size() == 0 || data.kpis[0] is map))) &&
+        (!('evaluationWeights' in data) || (data.evaluationWeights is map && data.evaluationWeights.keys().hasOnly(['kpisWeight', 'competenciesWeight', 'behaviorWeight']))) &&
+        data.aiGenerated is bool &&
+        data.approvalStatus is string && data.approvalStatus in ['draft', 'approved', 'archived'] &&
+        (!('approvedBy' in data) || isValidOptionalId(data.approvedBy)) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEmployee(data, companyId, employeeId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'employeeNumber', 'fullName', 'status',
+          'departmentId', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'employeeNumber', 'fullName', 'fullNameAr', 'status',
+          'departmentId', 'positionId', 'branchId', 'managerEmployeeId', 'hireDate',
+          'employmentHistory', 'trainingHistory', 'certifications', 'skills',
+          'education', 'languages', 'previousEvaluationsSummary', 'linkedUserId',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == employeeId &&
+        data.companyId == companyId &&
+        data.employeeNumber is string && data.employeeNumber.size() >= 1 && data.employeeNumber.size() <= 40 &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 140 &&
+        (!('fullNameAr' in data) || data.fullNameAr is string) &&
+        data.status is string && data.status in ['active', 'on_leave', 'suspended', 'resigned', 'terminated', 'retired'] &&
+        isValidId(data.departmentId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/departments/$(data.departmentId)) &&
+        (!('positionId' in data) || (
+          isValidOptionalId(data.positionId) &&
+          (data.positionId == '' || exists(/databases/$(database)/documents/companies/$(companyId)/positions/$(data.positionId)))
+        )) &&
+        (!('branchId' in data) || (
+          isValidOptionalId(data.branchId) &&
+          (data.branchId == '' || exists(/databases/$(database)/documents/companies/$(companyId)/branches/$(data.branchId)))
+        )) &&
+        (!('managerEmployeeId' in data) || (
+          isValidOptionalId(data.managerEmployeeId) &&
+          data.managerEmployeeId != employeeId &&
+          (data.managerEmployeeId == '' || exists(/databases/$(database)/documents/companies/$(companyId)/employees/$(data.managerEmployeeId)))
+        )) &&
+        (!('hireDate' in data) || data.hireDate is string) &&
+        (!('employmentHistory' in data) || isBoundedStringList(data.employmentHistory, 15)) &&
+        (!('trainingHistory' in data) || isBoundedStringList(data.trainingHistory, 20)) &&
+        (!('certifications' in data) || isBoundedStringList(data.certifications, 20)) &&
+        (!('skills' in data) || isBoundedStringList(data.skills, 35)) &&
+        (!('education' in data) || isBoundedStringList(data.education, 10)) &&
+        (!('languages' in data) || isBoundedStringList(data.languages, 10)) &&
+        (!('previousEvaluationsSummary' in data) || data.previousEvaluationsSummary is string) &&
+        (!('linkedUserId' in data) || isValidOptionalId(data.linkedUserId)) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEmployeePrivateContact(data, companyId, employeeId) {
+      return data.keys().hasAll(['employeeId', 'companyId', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'employeeId', 'companyId', 'email', 'phone', 'nationalIdRef',
+          'cvFileName', 'cvStoragePath', 'cvDownloadUrl', 'documents', 'updatedAt'
+        ]) &&
+        data.employeeId == employeeId &&
+        data.companyId == companyId &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('nationalIdRef' in data) || (data.nationalIdRef is string && data.nationalIdRef.size() <= 80)) &&
+        (!('cvFileName' in data) || (data.cvFileName is string && data.cvFileName.size() <= 160)) &&
+        (!('cvStoragePath' in data) || (data.cvStoragePath is string && data.cvStoragePath.size() <= 400)) &&
+        (!('cvDownloadUrl' in data) || (data.cvDownloadUrl is string && data.cvDownloadUrl.size() <= 600)) &&
+        (!('documents' in data) || (data.documents is list && data.documents.size() <= 15 && (data.documents.size() == 0 || data.documents[0] is map))) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCvSubmission(data, companyId, submissionId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'fileName', 'fileType', 'fileSizeBytes',
+          'status', 'extractedData', 'uploadedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'fileName', 'fileType', 'fileSizeBytes',
+          'storagePath', 'storageUrl', 'status', 'extractedData',
+          'duplicateMatchEmployeeId', 'linkedEmployeeId',
+          'uploadedBy', 'reviewedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == submissionId &&
+        data.companyId == companyId &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+        data.fileType is string && data.fileType in ['pdf', 'docx', 'doc', 'txt'] &&
+        data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 10485760 &&
+        (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 400)) &&
+        (!('storageUrl' in data) || (data.storageUrl is string && data.storageUrl.size() <= 600)) &&
+        data.status is string && data.status in ['pending_review', 'approved', 'rejected'] &&
+        data.extractedData is map &&
+        (!('duplicateMatchEmployeeId' in data) || (
+          isValidOptionalId(data.duplicateMatchEmployeeId) &&
+          (data.duplicateMatchEmployeeId == '' || exists(/databases/$(database)/documents/companies/$(companyId)/employees/$(data.duplicateMatchEmployeeId)))
+        )) &&
+        (!('linkedEmployeeId' in data) || (
+          isValidOptionalId(data.linkedEmployeeId) &&
+          (data.linkedEmployeeId == '' || exists(/databases/$(database)/documents/companies/$(companyId)/employees/$(data.linkedEmployeeId)))
+        )) &&
+        data.uploadedBy is string && isValidId(data.uploadedBy) &&
+        (!('reviewedBy' in data) || isValidOptionalId(data.reviewedBy)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPositionMatch(data, companyId, matchId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'employeeId', 'positionId', 'matchScore',
+          'explanation', 'reviewStatus', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'employeeId', 'positionId', 'matchScore',
+          'matchingQualifications', 'relevantExperience', 'matchingSkills',
+          'missingCompetencies', 'trainingRequirements', 'explanation',
+          'reviewStatus', 'reviewedBy', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == matchId &&
+        data.companyId == companyId &&
+        isValidId(data.employeeId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/employees/$(data.employeeId)) &&
+        isValidId(data.positionId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/positions/$(data.positionId)) &&
+        data.matchScore is int && data.matchScore >= 0 && data.matchScore <= 100 &&
+        (!('matchingQualifications' in data) || isBoundedStringList(data.matchingQualifications, 15)) &&
+        (!('relevantExperience' in data) || isBoundedStringList(data.relevantExperience, 15)) &&
+        (!('matchingSkills' in data) || isBoundedStringList(data.matchingSkills, 25)) &&
+        (!('missingCompetencies' in data) || isBoundedStringList(data.missingCompetencies, 20)) &&
+        (!('trainingRequirements' in data) || isBoundedStringList(data.trainingRequirements, 15)) &&
+        data.explanation is string && data.explanation.size() <= 1500 &&
+        data.reviewStatus is string && data.reviewStatus in ['pending', 'approved', 'rejected'] &&
+        (!('reviewedBy' in data) || isValidOptionalId(data.reviewedBy)) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, companyId, logId) {
+      return data.keys().hasAll(['id', 'companyId', 'actorUid', 'actorName', 'action', 'entityType', 'entityId', 'summary', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'companyId', 'actorUid', 'actorName', 'actorRole', 'action', 'entityType', 'entityId', 'summary', 'metadata', 'createdAt']) &&
+        data.id == logId &&
+        data.companyId == companyId &&
+        data.actorUid == request.auth.uid &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        (!('actorRole' in data) || (data.actorRole is string && data.actorRole in ['super_admin', 'company_owner', 'hr_manager', 'dept_manager', 'supervisor', 'employee'])) &&
+        data.action is string && data.action.size() >= 2 && data.action.size() <= 80 &&
+        data.entityType is string && data.entityType.size() >= 2 && data.entityType.size() <= 60 &&
+        data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128 &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300 &&
+        (!('metadata' in data) || (data.metadata is map && data.metadata.keys().size() <= 10)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data, companyId, notificationId) {
+      return data.keys().hasAll(['id', 'companyId', 'recipientUid', 'title', 'body', 'category', 'read', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'recipientUid', 'title', 'titleAr', 'body', 'bodyAr',
+          'category', 'priority', 'relatedEntityType', 'relatedEntityId',
+          'relatedEmployeeId', 'targetModule', 'workflowEventId', 'read', 'readAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id == notificationId &&
+        data.companyId == companyId &&
+        data.recipientUid is string && isValidId(data.recipientUid) &&
+        data.title is string && data.title.size() >= 1 &&
+        (!('titleAr' in data) || data.titleAr is string) &&
+        data.body is string && data.body.size() >= 1 &&
+        (!('bodyAr' in data) || data.bodyAr is string) &&
+        data.category is string && data.category in [
+          'system', 'onboarding', 'governance', 'evaluation',
+          'evaluations', 'objectives_kpis', 'tasks', 'learning_development',
+          'talent_succession', 'hr_approvals', 'system_announcements'
+        ] &&
+        (!('priority' in data) || (data.priority is string && data.priority in ['low', 'medium', 'high', 'urgent'])) &&
+        (!('relatedEntityType' in data) || data.relatedEntityType is string) &&
+        (!('relatedEntityId' in data) || isValidOptionalId(data.relatedEntityId)) &&
+        (!('relatedEmployeeId' in data) || isValidOptionalId(data.relatedEmployeeId)) &&
+        (!('targetModule' in data) || data.targetModule is string) &&
+        (!('workflowEventId' in data) || isValidOptionalId(data.workflowEventId)) &&
+        data.read is bool &&
+        (!('readAt' in data) || data.readAt is string) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEvaluationFramework(data, companyId, frameworkId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'name', 'categories', 'scaleMin', 'scaleMax',
+          'grades', 'defaultFrequency', 'approvalWorkflow', 'isDefault',
+          'status', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'name', 'nameAr', 'categories', 'scaleMin', 'scaleMax',
+          'grades', 'defaultFrequency', 'approvalWorkflow',
+          'applicableDepartmentIds', 'applicableJobFamilies', 'applicablePositionIds',
+          'isDefault', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == frameworkId &&
+        data.companyId == companyId &&
+        data.name is string && data.name.size() >= 2 &&
+        (!('nameAr' in data) || data.nameAr is string) &&
+        data.categories is list && data.categories.size() >= 1 && data.categories.size() <= 12 && data.categories[0] is map &&
+        data.scaleMin is int && data.scaleMin >= 0 && data.scaleMin < data.scaleMax &&
+        data.scaleMax is int && data.scaleMax <= 1000 &&
+        data.grades is list && data.grades.size() >= 2 && data.grades.size() <= 10 && data.grades[0] is map &&
+        data.defaultFrequency is string && data.defaultFrequency in ['quarterly', 'mid_year', 'annual'] &&
+        data.approvalWorkflow is string && data.approvalWorkflow in ['manager_only', 'manager_then_hr', 'hr_calibration'] &&
+        (!('applicableDepartmentIds' in data) || isBoundedStringList(data.applicableDepartmentIds, 100)) &&
+        (!('applicableJobFamilies' in data) || isBoundedStringList(data.applicableJobFamilies, 50)) &&
+        (!('applicablePositionIds' in data) || isBoundedStringList(data.applicablePositionIds, 200)) &&
+        data.isDefault is bool &&
+        data.status is string && data.status in ['active', 'archived'] &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEvaluationTemplate(data, companyId, templateId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'frameworkId', 'title', 'categoryWeights',
+          'criteria', 'approvalStatus', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'frameworkId', 'title', 'titleAr', 'description',
+          'positionId', 'positionTitle', 'jobFamily', 'categoryWeights',
+          'criteria', 'approvalStatus', 'approvedBy', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == templateId &&
+        data.companyId == companyId &&
+        isValidId(data.frameworkId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/evaluationFrameworks/$(data.frameworkId)) &&
+        data.title is string && data.title.size() >= 2 &&
+        (!('titleAr' in data) || data.titleAr is string) &&
+        (!('description' in data) || data.description is string) &&
+        (!('positionId' in data) || (
+          isValidOptionalId(data.positionId) &&
+          (data.positionId == '' || exists(/databases/$(database)/documents/companies/$(companyId)/positions/$(data.positionId)))
+        )) &&
+        (!('positionTitle' in data) || data.positionTitle is string) &&
+        (!('jobFamily' in data) || data.jobFamily is string) &&
+        data.categoryWeights is list && data.categoryWeights.size() >= 1 && data.categoryWeights.size() <= 12 && data.categoryWeights[0] is map &&
+        data.criteria is list && data.criteria.size() >= 1 && data.criteria.size() <= 40 && data.criteria[0] is map &&
+        data.approvalStatus is string && data.approvalStatus in ['draft', 'approved', 'archived'] &&
+        (!('approvedBy' in data) || isValidOptionalId(data.approvedBy)) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEvaluationCycle(data, companyId, cycleId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'name', 'cycleType', 'periodLabel', 'frameworkId',
+          'startDate', 'endDate', 'selfAssessmentDeadline', 'managerReviewDeadline',
+          'status', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'name', 'nameAr', 'cycleType', 'periodLabel', 'frameworkId',
+          'startDate', 'endDate', 'measurementCutoffDate', 'selfAssessmentDeadline', 'managerReviewDeadline',
+          'departmentIds', 'positionIds', 'employeeIds', 'status',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == cycleId &&
+        data.companyId == companyId &&
+        data.name is string && data.name.size() >= 2 &&
+        (!('nameAr' in data) || data.nameAr is string) &&
+        data.cycleType is string && data.cycleType in ['quarterly', 'mid_year', 'annual'] &&
+        data.periodLabel is string && data.periodLabel.size() >= 2 &&
+        isValidId(data.frameworkId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/evaluationFrameworks/$(data.frameworkId)) &&
+        data.startDate is string && data.startDate.size() >= 4 &&
+        data.endDate is string && data.endDate.size() >= 4 &&
+        (!('measurementCutoffDate' in data) || data.measurementCutoffDate is string) &&
+        data.selfAssessmentDeadline is string && data.selfAssessmentDeadline.size() >= 4 &&
+        data.managerReviewDeadline is string && data.managerReviewDeadline.size() >= 4 &&
+        (!('departmentIds' in data) || isBoundedStringList(data.departmentIds, 200)) &&
+        (!('positionIds' in data) || isBoundedStringList(data.positionIds, 300)) &&
+        (!('employeeIds' in data) || isBoundedStringList(data.employeeIds, 500)) &&
+        data.status is string && data.status in ['draft', 'open', 'closed', 'archived'] &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEmployeeEvaluation(data, companyId, evaluationId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'cycleId', 'periodLabel', 'cycleType', 'employeeId',
+          'departmentId', 'templateId', 'frameworkId', 'dueDate', 'status',
+          'snapshot', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'cycleId', 'periodLabel', 'cycleType', 'employeeId',
+          'linkedEmployeeUserId', 'evaluatorEmployeeId', 'evaluatorUid', 'evaluatorName',
+          'departmentId', 'positionId', 'branchId', 'templateId', 'frameworkId',
+          'dueDate', 'measurementCutoffDate', 'status', 'snapshot',
+          'selfSubmittedAt', 'managerSubmittedAt', 'approvedAt', 'approvedBy',
+          'returnedReason', 'calculatedScore', 'gradeLabel', 'gradeLabelAr',
+          'gradeColor', 'insufficientDataReason', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == evaluationId &&
+        data.companyId == companyId &&
+        isValidId(data.cycleId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/evaluationCycles/$(data.cycleId)) &&
+        data.periodLabel is string && data.periodLabel.size() >= 2 && data.periodLabel.size() <= 40 &&
+        data.cycleType is string && data.cycleType in ['quarterly', 'mid_year', 'annual'] &&
+        isValidId(data.employeeId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/employees/$(data.employeeId)) &&
+        (!('linkedEmployeeUserId' in data) || isValidOptionalId(data.linkedEmployeeUserId)) &&
+        (!('evaluatorEmployeeId' in data) || isValidOptionalId(data.evaluatorEmployeeId)) &&
+        (!('evaluatorUid' in data) || isValidOptionalId(data.evaluatorUid)) &&
+        (!('evaluatorName' in data) || data.evaluatorName is string) &&
+        isValidId(data.departmentId) &&
+        (!('positionId' in data) || isValidOptionalId(data.positionId)) &&
+        (!('branchId' in data) || isValidOptionalId(data.branchId)) &&
+        isValidId(data.templateId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/evaluationTemplates/$(data.templateId)) &&
+        isValidId(data.frameworkId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/evaluationFrameworks/$(data.frameworkId)) &&
+        data.dueDate is string &&
+        (!('measurementCutoffDate' in data) || data.measurementCutoffDate is string) &&
+        data.status is string && data.status in ['not_started', 'in_progress', 'awaiting_manager', 'returned_for_revision', 'manager_submitted', 'approved', 'closed'] &&
+        data.snapshot is map &&
+        data.snapshot.keys().hasAll(['employeeName', 'employeeNumber', 'departmentName', 'positionTitle', 'templateTitle', 'frameworkName', 'scaleMin', 'scaleMax', 'approvalWorkflow', 'categoryWeights', 'grades', 'criteria']) &&
+        (!('selfSubmittedAt' in data) || data.selfSubmittedAt is string) &&
+        (!('managerSubmittedAt' in data) || data.managerSubmittedAt is string) &&
+        (!('approvedAt' in data) || data.approvedAt is string) &&
+        (!('approvedBy' in data) || isValidOptionalId(data.approvedBy)) &&
+        (!('returnedReason' in data) || data.returnedReason is string) &&
+        (!('calculatedScore' in data) || data.calculatedScore == null || (data.calculatedScore is number && data.calculatedScore >= 0 && data.calculatedScore <= 1000)) &&
+        (!('gradeLabel' in data) || data.gradeLabel is string) &&
+        (!('gradeLabelAr' in data) || data.gradeLabelAr is string) &&
+        (!('gradeColor' in data) || data.gradeColor is string) &&
+        (!('insufficientDataReason' in data) || data.insufficientDataReason is string) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSelfAssessment(data, companyId, evaluationId) {
+      return data.keys().hasAll(['evaluationId', 'companyId', 'employeeId', 'submittedByUid', 'items', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['evaluationId', 'companyId', 'employeeId', 'submittedByUid', 'items', 'overallComments', 'status', 'submittedAt', 'updatedAt']) &&
+        data.evaluationId == evaluationId &&
+        data.companyId == companyId &&
+        isValidId(data.employeeId) &&
+        isValidId(data.submittedByUid) &&
+        data.items is list && data.items.size() <= 40 && (data.items.size() == 0 || data.items[0] is map) &&
+        (!('overallComments' in data) || (data.overallComments is string && data.overallComments.size() <= 1500)) &&
+        data.status is string && data.status in ['draft', 'submitted', 'returned'] &&
+        (!('submittedAt' in data) || (data.submittedAt is string && data.submittedAt.size() <= 64)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidManagerAssessment(data, companyId, evaluationId) {
+      return data.keys().hasAll(['evaluationId', 'companyId', 'evaluatorUid', 'items', 'status', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'evaluationId', 'companyId', 'evaluatorUid', 'items',
+          'strengths', 'weaknesses', 'trainingRecommendations',
+          'overallComments', 'revisionReason', 'status',
+          'submittedAt', 'approvedAt', 'approvedBy', 'updatedAt'
+        ]) &&
+        data.evaluationId == evaluationId &&
+        data.companyId == companyId &&
+        isValidId(data.evaluatorUid) &&
+        data.items is list && data.items.size() <= 40 && (data.items.size() == 0 || data.items[0] is map) &&
+        (!('strengths' in data) || isBoundedStringList(data.strengths, 15)) &&
+        (!('weaknesses' in data) || isBoundedStringList(data.weaknesses, 15)) &&
+        (!('trainingRecommendations' in data) || isBoundedStringList(data.trainingRecommendations, 15)) &&
+        (!('overallComments' in data) || (data.overallComments is string && data.overallComments.size() <= 1500)) &&
+        (!('revisionReason' in data) || (data.revisionReason is string && data.revisionReason.size() <= 600)) &&
+        data.status is string && data.status in ['draft', 'submitted', 'returned', 'approved'] &&
+        (!('submittedAt' in data) || (data.submittedAt is string && data.submittedAt.size() <= 64)) &&
+        (!('approvedAt' in data) || (data.approvedAt is string && data.approvedAt.size() <= 64)) &&
+        (!('approvedBy' in data) || isValidOptionalId(data.approvedBy)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEvaluationEvidence(data, companyId, evaluationId, evidenceId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'evaluationId', 'criterionId', 'submittedByRole',
+          'uploadedByUid', 'uploadedByName', 'title', 'fileName', 'storagePath',
+          'contentType', 'sizeBytes', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'evaluationId', 'criterionId', 'submittedByRole',
+          'uploadedByUid', 'uploadedByName', 'title', 'notes', 'fileName',
+          'storagePath', 'contentType', 'sizeBytes', 'sourceKind', 'sourceEntityId', 'createdAt'
+        ]) &&
+        data.id == evidenceId &&
+        data.companyId == companyId &&
+        data.evaluationId == evaluationId &&
+        data.criterionId is string && data.criterionId.size() >= 1 && data.criterionId.size() <= 128 &&
+        data.submittedByRole is string && data.submittedByRole in ['employee', 'manager', 'hr'] &&
+        isValidId(data.uploadedByUid) &&
+        data.uploadedByName is string && data.uploadedByName.size() >= 1 && data.uploadedByName.size() <= 120 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+        data.storagePath is string && data.storagePath.size() >= 1 && data.storagePath.size() <= 400 &&
+        data.contentType is string && data.contentType.size() >= 1 && data.contentType.size() <= 140 &&
+        data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 8388608 &&
+        (!('sourceKind' in data) || (data.sourceKind is string && data.sourceKind in ['manual', 'objective', 'task', 'kpi', 'checkin'])) &&
+        (!('sourceEntityId' in data) || (data.sourceEntityId is string && data.sourceEntityId.size() <= 128)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidEvaluationHistoryEntry(data, companyId, evaluationId, historyId) {
+      return data.keys().hasAll(['id', 'companyId', 'evaluationId', 'actorUid', 'actorName', 'eventType', 'summary', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'companyId', 'evaluationId', 'actorUid', 'actorName', 'actorRole', 'eventType', 'summary', 'scoreSnapshot', 'gradeSnapshot', 'createdAt']) &&
+        data.id == historyId &&
+        data.companyId == companyId &&
+        data.evaluationId == evaluationId &&
+        isValidId(data.actorUid) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        (!('actorRole' in data) || (data.actorRole is string && data.actorRole in ['super_admin', 'company_owner', 'hr_manager', 'dept_manager', 'supervisor', 'employee'])) &&
+        data.eventType is string && data.eventType in ['created', 'self_saved', 'self_submitted', 'returned_for_revision', 'manager_saved', 'manager_submitted', 'approved'] &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300 &&
+        (!('scoreSnapshot' in data) || data.scoreSnapshot == null || (data.scoreSnapshot is number && data.scoreSnapshot >= 0 && data.scoreSnapshot <= 1000)) &&
+        (!('gradeSnapshot' in data) || (data.gradeSnapshot is string && data.gradeSnapshot.size() <= 80)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidEmployeeObjective(data, companyId, objectiveId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'title', 'objectiveType', 'scope',
+          'startDate', 'dueDate', 'weight', 'priority', 'status',
+          'progressPercent', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'title', 'titleAr', 'description', 'objectiveType', 'scope',
+          'parentObjectiveId', 'departmentId', 'positionId', 'branchId', 'employeeId',
+          'linkedEmployeeUserId', 'managerEmployeeId', 'managerUid', 'managerName',
+          'startDate', 'dueDate', 'targetValue', 'targetDisplay', 'measurementUnit',
+          'weight', 'priority', 'positionKpiId', 'positionKpiName', 'successCriteria',
+          'status', 'progressPercent', 'supportingEvidenceNotes', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == objectiveId &&
+        data.companyId == companyId &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 180 &&
+        (!('titleAr' in data) || data.titleAr is string) &&
+        (!('description' in data) || data.description is string) &&
+        data.objectiveType is string && data.objectiveType in ['strategic', 'department', 'individual', 'operational', 'development'] &&
+        data.scope is string && data.scope in ['company', 'department', 'employee'] &&
+        (!('parentObjectiveId' in data) || (
+          isValidOptionalId(data.parentObjectiveId) &&
+          data.parentObjectiveId != objectiveId &&
+          (data.parentObjectiveId == '' || exists(/databases/$(database)/documents/companies/$(companyId)/objectives/$(data.parentObjectiveId)))
+        )) &&
+        (!('departmentId' in data) || (
+          isValidOptionalId(data.departmentId) &&
+          (data.departmentId == '' || exists(/databases/$(database)/documents/companies/$(companyId)/departments/$(data.departmentId)))
+        )) &&
+        (!('positionId' in data) || (
+          isValidOptionalId(data.positionId) &&
+          (data.positionId == '' || exists(/databases/$(database)/documents/companies/$(companyId)/positions/$(data.positionId)))
+        )) &&
+        (!('branchId' in data) || (
+          isValidOptionalId(data.branchId) &&
+          (data.branchId == '' || exists(/databases/$(database)/documents/companies/$(companyId)/branches/$(data.branchId)))
+        )) &&
+        (!('employeeId' in data) || (
+          isValidOptionalId(data.employeeId) &&
+          (data.employeeId == '' || exists(/databases/$(database)/documents/companies/$(companyId)/employees/$(data.employeeId)))
+        )) &&
+        (data.scope != 'employee' || ('employeeId' in data && data.employeeId is string && data.employeeId.size() >= 1)) &&
+        (!('linkedEmployeeUserId' in data) || isValidOptionalId(data.linkedEmployeeUserId)) &&
+        (!('managerEmployeeId' in data) || isValidOptionalId(data.managerEmployeeId)) &&
+        (!('managerUid' in data) || isValidOptionalId(data.managerUid)) &&
+        (!('managerName' in data) || data.managerName is string) &&
+        data.startDate is string && data.dueDate is string &&
+        (!('targetValue' in data) || data.targetValue is number) &&
+        (!('targetDisplay' in data) || data.targetDisplay is string) &&
+        (!('measurementUnit' in data) || data.measurementUnit is string) &&
+        data.weight is number && data.weight >= 0 && data.weight <= 100 &&
+        data.priority is string && data.priority in ['low', 'medium', 'high', 'critical'] &&
+        (!('positionKpiId' in data) || data.positionKpiId is string) &&
+        (!('positionKpiName' in data) || data.positionKpiName is string) &&
+        (!('successCriteria' in data) || data.successCriteria is string) &&
+        data.status is string && data.status in ['draft', 'active', 'at_risk', 'completed', 'cancelled'] &&
+        data.progressPercent is number && data.progressPercent >= 0 && data.progressPercent <= 100 &&
+        (!('supportingEvidenceNotes' in data) || data.supportingEvidenceNotes is string) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidObjectiveTask(data, companyId, taskId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'objectiveId', 'title', 'employeeId', 'priority',
+          'startDate', 'dueDate', 'completionPercent', 'status', 'isMilestone',
+          'requiresManagerApproval', 'completionApprovalStatus',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'objectiveId', 'title', 'titleAr', 'description',
+          'employeeId', 'linkedEmployeeUserId', 'managerUid', 'departmentId',
+          'priority', 'startDate', 'dueDate', 'expectedDeliverable', 'completionPercent',
+          'status', 'isMilestone', 'requiresManagerApproval', 'completionApprovalStatus',
+          'employeeComments', 'managerComments', 'supportingEvidenceSummary',
+          'evidenceStoragePath', 'evidenceFileName', 'completedAt', 'approvedAt', 'approvedBy',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == taskId &&
+        data.companyId == companyId &&
+        isValidId(data.objectiveId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/objectives/$(data.objectiveId)) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 180 &&
+        (!('titleAr' in data) || data.titleAr is string) &&
+        (!('description' in data) || data.description is string) &&
+        isValidId(data.employeeId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/employees/$(data.employeeId)) &&
+        (!('linkedEmployeeUserId' in data) || isValidOptionalId(data.linkedEmployeeUserId)) &&
+        (!('managerUid' in data) || isValidOptionalId(data.managerUid)) &&
+        (!('departmentId' in data) || isValidOptionalId(data.departmentId)) &&
+        data.priority is string && data.priority in ['low', 'medium', 'high', 'critical'] &&
+        data.startDate is string && data.dueDate is string &&
+        (!('expectedDeliverable' in data) || data.expectedDeliverable is string) &&
+        data.completionPercent is int && data.completionPercent >= 0 && data.completionPercent <= 100 &&
+        data.status is string && data.status in ['not_started', 'in_progress', 'blocked', 'completed', 'cancelled'] &&
+        data.isMilestone is bool &&
+        data.requiresManagerApproval is bool &&
+        data.completionApprovalStatus is string && data.completionApprovalStatus in ['not_required', 'pending', 'approved', 'changes_requested'] &&
+        (!('employeeComments' in data) || data.employeeComments is string) &&
+        (!('managerComments' in data) || data.managerComments is string) &&
+        (!('supportingEvidenceSummary' in data) || data.supportingEvidenceSummary is string) &&
+        (!('evidenceStoragePath' in data) || data.evidenceStoragePath is string) &&
+        (!('evidenceFileName' in data) || data.evidenceFileName is string) &&
+        (!('completedAt' in data) || data.completedAt is string) &&
+        (!('approvedAt' in data) || data.approvedAt is string) &&
+        (!('approvedBy' in data) || isValidOptionalId(data.approvedBy)) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTaskProgressHistoryEntry(data, companyId, taskId, historyId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'taskId', 'objectiveId', 'actorUid', 'actorName',
+          'newStatus', 'previousPercent', 'newPercent', 'note', 'actionType', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'taskId', 'objectiveId', 'actorUid', 'actorName', 'actorRole',
+          'previousStatus', 'newStatus', 'previousPercent', 'newPercent', 'note', 'actionType', 'createdAt'
+        ]) &&
+        data.id == historyId &&
+        data.companyId == companyId &&
+        data.taskId == taskId &&
+        isValidId(data.objectiveId) &&
+        isValidId(data.actorUid) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        (!('actorRole' in data) || (data.actorRole is string && data.actorRole in ['super_admin', 'company_owner', 'hr_manager', 'dept_manager', 'supervisor', 'employee'])) &&
+        (!('previousStatus' in data) || (data.previousStatus is string && data.previousStatus in ['not_started', 'in_progress', 'blocked', 'completed', 'cancelled'])) &&
+        data.newStatus is string && data.newStatus in ['not_started', 'in_progress', 'blocked', 'completed', 'cancelled'] &&
+        data.previousPercent is int && data.previousPercent >= 0 && data.previousPercent <= 100 &&
+        data.newPercent is int && data.newPercent >= 0 && data.newPercent <= 100 &&
+        data.note is string && data.note.size() <= 500 &&
+        data.actionType is string && data.actionType in ['created', 'employee_update', 'manager_review', 'approved', 'changes_requested'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidKpiMeasurement(data, companyId, measurementId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'employeeId', 'departmentId', 'kpiName', 'metricType',
+          'direction', 'targetValue', 'unit', 'measurementPeriod', 'periodEndDate',
+          'calculationValid', 'status', 'lastUpdatedDate', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'employeeId', 'linkedEmployeeUserId', 'departmentId',
+          'branchId', 'positionId', 'positionKpiId', 'objectiveId', 'kpiName', 'kpiNameAr',
+          'metricType', 'direction', 'targetValue', 'actualValue', 'unit',
+          'measurementPeriod', 'periodEndDate', 'dataSource', 'evidenceNotes',
+          'evidenceStoragePath', 'evidenceFileName', 'achievementPercent', 'calculationValid',
+          'validationMessage', 'status', 'lastUpdatedDate', 'responsibleEmployeeName',
+          'reviewedBy', 'reviewedAt', 'managerComment', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == measurementId &&
+        data.companyId == companyId &&
+        isValidId(data.employeeId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/employees/$(data.employeeId)) &&
+        (!('linkedEmployeeUserId' in data) || isValidOptionalId(data.linkedEmployeeUserId)) &&
+        isValidId(data.departmentId) &&
+        (!('branchId' in data) || isValidOptionalId(data.branchId)) &&
+        (!('positionId' in data) || isValidOptionalId(data.positionId)) &&
+        (!('positionKpiId' in data) || (data.positionKpiId is string && data.positionKpiId.size() <= 128)) &&
+        (!('objectiveId' in data) || isValidOptionalId(data.objectiveId)) &&
+        data.kpiName is string && data.kpiName.size() >= 2 && data.kpiName.size() <= 160 &&
+        (!('kpiNameAr' in data) || data.kpiNameAr is string) &&
+        data.metricType is string && data.metricType in ['numeric', 'percentage', 'currency', 'quantity', 'time', 'quality_compliance', 'qualitative'] &&
+        data.direction is string && data.direction in ['higher_is_better', 'lower_is_better'] &&
+        data.targetValue is number &&
+        (!('actualValue' in data) || data.actualValue == null || data.actualValue is number) &&
+        data.unit is string && data.measurementPeriod is string && data.periodEndDate is string &&
+        (!('dataSource' in data) || data.dataSource is string) &&
+        (!('evidenceNotes' in data) || data.evidenceNotes is string) &&
+        (!('evidenceStoragePath' in data) || data.evidenceStoragePath is string) &&
+        (!('evidenceFileName' in data) || data.evidenceFileName is string) &&
+        (!('achievementPercent' in data) || data.achievementPercent == null || (data.achievementPercent is number && data.achievementPercent >= 0 && data.achievementPercent <= 200)) &&
+        data.calculationValid is bool &&
+        (!('validationMessage' in data) || data.validationMessage is string) &&
+        data.status is string && data.status in ['pending_measurement', 'pending_review', 'approved', 'invalid'] &&
+        data.lastUpdatedDate is string &&
+        (!('responsibleEmployeeName' in data) || data.responsibleEmployeeName is string) &&
+        (!('reviewedBy' in data) || isValidOptionalId(data.reviewedBy)) &&
+        (!('reviewedAt' in data) || data.reviewedAt is string) &&
+        (!('managerComment' in data) || data.managerComment is string) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidManagerCheckIn(data, companyId, checkInId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'employeeId', 'managerUid', 'managerName', 'departmentId',
+          'frequency', 'scheduledDate', 'status', 'objectiveIds',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'employeeId', 'linkedEmployeeUserId', 'managerEmployeeId',
+          'managerUid', 'managerName', 'departmentId', 'branchId', 'frequency',
+          'scheduledDate', 'conductedDate', 'status', 'objectiveIds', 'progressSummary',
+          'challenges', 'managerFeedback', 'obstacles', 'correctiveActions',
+          'developmentNeeds', 'nextFollowUpDate', 'acknowledgedAt', 'employeeAcknowledgmentNote',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == checkInId &&
+        data.companyId == companyId &&
+        isValidId(data.employeeId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/employees/$(data.employeeId)) &&
+        (!('linkedEmployeeUserId' in data) || isValidOptionalId(data.linkedEmployeeUserId)) &&
+        (!('managerEmployeeId' in data) || isValidOptionalId(data.managerEmployeeId)) &&
+        isValidId(data.managerUid) &&
+        data.managerName is string && data.managerName.size() >= 1 && data.managerName.size() <= 120 &&
+        isValidId(data.departmentId) &&
+        (!('branchId' in data) || isValidOptionalId(data.branchId)) &&
+        data.frequency is string && data.frequency in ['weekly', 'monthly', 'quarterly'] &&
+        data.scheduledDate is string && data.scheduledDate.size() >= 4 && data.scheduledDate.size() <= 32 &&
+        (!('conductedDate' in data) || (data.conductedDate is string && data.conductedDate.size() <= 32)) &&
+        data.status is string && data.status in ['scheduled', 'completed', 'acknowledged', 'cancelled'] &&
+        isBoundedStringList(data.objectiveIds, 30) &&
+        (!('progressSummary' in data) || data.progressSummary is string) &&
+        (!('challenges' in data) || data.challenges is string) &&
+        (!('managerFeedback' in data) || data.managerFeedback is string) &&
+        (!('obstacles' in data) || data.obstacles is string) &&
+        (!('correctiveActions' in data) || data.correctiveActions is string) &&
+        (!('developmentNeeds' in data) || data.developmentNeeds is string) &&
+        (!('nextFollowUpDate' in data) || data.nextFollowUpDate is string) &&
+        (!('acknowledgedAt' in data) || data.acknowledgedAt is string) &&
+        (!('employeeAcknowledgmentNote' in data) || data.employeeAcknowledgmentNote is string) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPerformanceTimelineEvent(data, companyId, eventId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'employeeId', 'departmentId', 'category', 'eventType',
+          'title', 'summary', 'actorUid', 'actorName', 'eventDate', 'visibility', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'employeeId', 'linkedEmployeeUserId', 'departmentId',
+          'category', 'eventType', 'title', 'titleAr', 'summary', 'summaryAr',
+          'actorUid', 'actorName', 'actorRole', 'relatedEntityId', 'eventDate', 'visibility', 'createdAt'
+        ]) &&
+        data.id == eventId &&
+        data.companyId == companyId &&
+        isValidId(data.employeeId) &&
+        (!('linkedEmployeeUserId' in data) || isValidOptionalId(data.linkedEmployeeUserId)) &&
+        isValidId(data.departmentId) &&
+        data.category is string && data.category in ['objective', 'task', 'kpi', 'checkin', 'feedback', 'milestone', 'evaluation', 'development', 'training', 'talent', 'succession'] &&
+        data.eventType is string && data.eventType.size() >= 2 && data.eventType.size() <= 80 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        (!('titleAr' in data) || (data.titleAr is string && data.titleAr.size() <= 180)) &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500 &&
+        (!('summaryAr' in data) || (data.summaryAr is string && data.summaryAr.size() <= 500)) &&
+        isValidId(data.actorUid) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        (!('actorRole' in data) || (data.actorRole is string && data.actorRole in ['super_admin', 'company_owner', 'hr_manager', 'dept_manager', 'supervisor', 'employee'])) &&
+        (!('relatedEntityId' in data) || (data.relatedEntityId is string && data.relatedEntityId.size() <= 128)) &&
+        data.eventDate is string && data.eventDate.size() >= 4 && data.eventDate.size() <= 32 &&
+        data.visibility is string && data.visibility in ['employee_and_management', 'management_only'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSkillsGapAnalysis(data, companyId, analysisId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'employeeId', 'departmentId', 'positionTitle',
+          'demonstratedSkills', 'improvementSkills', 'missingCompetencies',
+          'strengths', 'developmentPriorities', 'findings', 'summaryExplanation',
+          'modelUsed', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'employeeId', 'linkedEmployeeUserId', 'departmentId',
+          'positionId', 'positionTitle', 'demonstratedSkills', 'improvementSkills',
+          'missingCompetencies', 'strengths', 'developmentPriorities', 'findings',
+          'insufficientEvidenceNotes', 'summaryExplanation', 'modelUsed',
+          'reviewedBy', 'reviewedAt', 'reviewerNotes', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == analysisId &&
+        data.companyId == companyId &&
+        isValidId(data.employeeId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/employees/$(data.employeeId)) &&
+        (!('linkedEmployeeUserId' in data) || isValidOptionalId(data.linkedEmployeeUserId)) &&
+        isValidId(data.departmentId) &&
+        (!('positionId' in data) || isValidOptionalId(data.positionId)) &&
+        data.positionTitle is string && data.positionTitle.size() >= 1 && data.positionTitle.size() <= 160 &&
+        isBoundedStringList(data.demonstratedSkills, 30) &&
+        isBoundedStringList(data.improvementSkills, 30) &&
+        isBoundedStringList(data.missingCompetencies, 30) &&
+        isBoundedStringList(data.strengths, 25) &&
+        isBoundedStringList(data.developmentPriorities, 20) &&
+        data.findings is list && data.findings.size() <= 40 && (data.findings.size() == 0 || data.findings[0] is map) &&
+        (!('insufficientEvidenceNotes' in data) || (data.insufficientEvidenceNotes is string && data.insufficientEvidenceNotes.size() <= 1200)) &&
+        data.summaryExplanation is string && data.summaryExplanation.size() <= 2000 &&
+        data.modelUsed is string && data.modelUsed.size() >= 2 && data.modelUsed.size() <= 80 &&
+        (!('reviewedBy' in data) || isValidOptionalId(data.reviewedBy)) &&
+        (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 64)) &&
+        (!('reviewerNotes' in data) || (data.reviewerNotes is string && data.reviewerNotes.size() <= 1000)) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDevelopmentPlan(data, companyId, planId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'employeeId', 'departmentId', 'positionTitle',
+          'title', 'developmentObjectives', 'identifiedSkillGaps',
+          'desiredCompetencyLevel', 'activities', 'targetCompletionDate',
+          'reviewDates', 'progressPercent', 'successCriteria', 'aiGenerated',
+          'approvalStatus', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'employeeId', 'linkedEmployeeUserId', 'departmentId',
+          'positionId', 'positionTitle', 'managerEmployeeId', 'managerUid', 'managerName',
+          'skillsGapId', 'title', 'titleAr', 'developmentObjectives', 'identifiedSkillGaps',
+          'desiredCompetencyLevel', 'activities', 'targetCompletionDate', 'reviewDates',
+          'progressPercent', 'successCriteria', 'supportingEvidenceNotes', 'aiGenerated',
+          'approvalStatus', 'approvedBy', 'approvedAt', 'managerComments',
+          'acknowledgedAt', 'employeeAcknowledgmentNote', 'employeeComments',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == planId &&
+        data.companyId == companyId &&
+        isValidId(data.employeeId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/employees/$(data.employeeId)) &&
+        (!('linkedEmployeeUserId' in data) || isValidOptionalId(data.linkedEmployeeUserId)) &&
+        isValidId(data.departmentId) &&
+        (!('positionId' in data) || isValidOptionalId(data.positionId)) &&
+        data.positionTitle is string && data.positionTitle.size() >= 1 && data.positionTitle.size() <= 160 &&
+        (!('managerEmployeeId' in data) || isValidOptionalId(data.managerEmployeeId)) &&
+        (!('managerUid' in data) || isValidOptionalId(data.managerUid)) &&
+        (!('managerName' in data) || data.managerName is string) &&
+        (!('skillsGapId' in data) || isValidOptionalId(data.skillsGapId)) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 180 &&
+        (!('titleAr' in data) || data.titleAr is string) &&
+        isBoundedStringList(data.developmentObjectives, 20) &&
+        isBoundedStringList(data.identifiedSkillGaps, 25) &&
+        data.desiredCompetencyLevel is string &&
+        data.activities is list && data.activities.size() <= 30 && (data.activities.size() == 0 || data.activities[0] is map) &&
+        data.targetCompletionDate is string &&
+        isBoundedStringList(data.reviewDates, 12) &&
+        data.progressPercent is int && data.progressPercent >= 0 && data.progressPercent <= 100 &&
+        data.successCriteria is string &&
+        (!('supportingEvidenceNotes' in data) || data.supportingEvidenceNotes is string) &&
+        data.aiGenerated is bool &&
+        data.approvalStatus is string && data.approvalStatus in ['draft', 'pending_approval', 'approved', 'changes_requested', 'completed'] &&
+        (!('approvedBy' in data) || isValidOptionalId(data.approvedBy)) &&
+        (!('approvedAt' in data) || data.approvedAt is string) &&
+        (!('managerComments' in data) || data.managerComments is string) &&
+        (!('acknowledgedAt' in data) || data.acknowledgedAt is string) &&
+        (!('employeeAcknowledgmentNote' in data) || data.employeeAcknowledgmentNote is string) &&
+        (!('employeeComments' in data) || data.employeeComments is string) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrainingCourse(data, companyId, courseId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'title', 'provider', 'category', 'deliveryMethod',
+          'description', 'skillsAddressed', 'learningObjectives',
+          'durationHours', 'durationLabel', 'certificationAvailable',
+          'targetJobFamilies', 'prerequisites', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'title', 'titleAr', 'provider', 'category', 'deliveryMethod',
+          'description', 'descriptionAr', 'skillsAddressed', 'learningObjectives',
+          'durationHours', 'durationLabel', 'costAmount', 'costCurrency',
+          'certificationAvailable', 'verifiedUrl', 'targetJobFamilies', 'prerequisites',
+          'status', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == courseId &&
+        data.companyId == companyId &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 180 &&
+        (!('titleAr' in data) || data.titleAr is string) &&
+        data.provider is string && data.category is string &&
+        data.deliveryMethod is string && data.deliveryMethod in ['online_course', 'certification', 'technical_training', 'soft_skills', 'leadership', 'compliance', 'on_the_job', 'mentoring', 'coaching', 'knowledge_sharing', 'workshop'] &&
+        data.description is string &&
+        (!('descriptionAr' in data) || data.descriptionAr is string) &&
+        isBoundedStringList(data.skillsAddressed, 25) &&
+        isBoundedStringList(data.learningObjectives, 20) &&
+        data.durationHours is number && data.durationHours >= 0 && data.durationHours <= 2000 &&
+        data.durationLabel is string &&
+        (!('costAmount' in data) || (data.costAmount is number && data.costAmount >= 0 && data.costAmount <= 1000000)) &&
+        (!('costCurrency' in data) || data.costCurrency is string) &&
+        data.certificationAvailable is bool &&
+        (!('verifiedUrl' in data) || data.verifiedUrl is string) &&
+        isBoundedStringList(data.targetJobFamilies, 20) &&
+        isBoundedStringList(data.prerequisites, 15) &&
+        data.status is string && data.status in ['active', 'inactive'] &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrainingEnrollment(data, companyId, enrollmentId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'courseTitle', 'provider', 'category', 'deliveryMethod',
+          'employeeId', 'departmentId', 'assignedBy', 'assignedByName', 'dueDate',
+          'status', 'progressPercent', 'verificationStatus', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'courseId', 'courseTitle', 'courseTitleAr',
+          'provider', 'category', 'deliveryMethod', 'employeeId', 'linkedEmployeeUserId',
+          'departmentId', 'branchId', 'positionId', 'managerUid', 'idpId',
+          'assignedBy', 'assignedByName', 'dueDate', 'status', 'progressPercent',
+          'startedAt', 'completedAt', 'acknowledgedAt', 'employeeFeedback', 'employeeRating',
+          'costAmount', 'certificateStoragePath', 'certificateFileName',
+          'verificationStatus', 'verifiedBy', 'verifiedAt', 'verifierComment',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == enrollmentId &&
+        data.companyId == companyId &&
+        (!('courseId' in data) || isValidOptionalId(data.courseId)) &&
+        data.courseTitle is string && data.courseTitle.size() >= 2 && data.courseTitle.size() <= 180 &&
+        (!('courseTitleAr' in data) || data.courseTitleAr is string) &&
+        data.provider is string && data.category is string &&
+        data.deliveryMethod is string && data.deliveryMethod in ['online_course', 'certification', 'technical_training', 'soft_skills', 'leadership', 'compliance', 'on_the_job', 'mentoring', 'coaching', 'knowledge_sharing', 'workshop'] &&
+        isValidId(data.employeeId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/employees/$(data.employeeId)) &&
+        (!('linkedEmployeeUserId' in data) || isValidOptionalId(data.linkedEmployeeUserId)) &&
+        isValidId(data.departmentId) &&
+        (!('branchId' in data) || isValidOptionalId(data.branchId)) &&
+        (!('positionId' in data) || isValidOptionalId(data.positionId)) &&
+        (!('managerUid' in data) || isValidOptionalId(data.managerUid)) &&
+        (!('idpId' in data) || isValidOptionalId(data.idpId)) &&
+        isValidId(data.assignedBy) &&
+        data.assignedByName is string && data.dueDate is string &&
+        data.status is string && data.status in ['assigned', 'accepted', 'in_progress', 'completed', 'cancelled'] &&
+        data.progressPercent is int && data.progressPercent >= 0 && data.progressPercent <= 100 &&
+        (!('startedAt' in data) || data.startedAt is string) &&
+        (!('completedAt' in data) || data.completedAt is string) &&
+        (!('acknowledgedAt' in data) || data.acknowledgedAt is string) &&
+        (!('employeeFeedback' in data) || data.employeeFeedback is string) &&
+        (!('employeeRating' in data) || (data.employeeRating is int && data.employeeRating >= 1 && data.employeeRating <= 5)) &&
+        (!('costAmount' in data) || (data.costAmount is number && data.costAmount >= 0 && data.costAmount <= 1000000)) &&
+        (!('certificateStoragePath' in data) || data.certificateStoragePath is string) &&
+        (!('certificateFileName' in data) || data.certificateFileName is string) &&
+        data.verificationStatus is string && data.verificationStatus in ['not_submitted', 'pending_verification', 'verified', 'rejected'] &&
+        (!('verifiedBy' in data) || isValidOptionalId(data.verifiedBy)) &&
+        (!('verifiedAt' in data) || data.verifiedAt is string) &&
+        (!('verifierComment' in data) || data.verifierComment is string) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTalentMatrixConfig(data, companyId, configId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'highMinScore', 'mediumMinScore',
+          'minPotentialSignalsRequired', 'categories', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'highMinScore', 'mediumMinScore',
+          'minPotentialSignalsRequired', 'categories', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == configId &&
+        data.companyId == companyId &&
+        data.highMinScore is number && data.highMinScore >= 50 && data.highMinScore <= 100 &&
+        data.mediumMinScore is number && data.mediumMinScore >= 20 && data.mediumMinScore < data.highMinScore &&
+        data.minPotentialSignalsRequired is int && data.minPotentialSignalsRequired >= 1 && data.minPotentialSignalsRequired <= 7 &&
+        data.categories is list && data.categories.size() == 9 && data.categories[0] is map &&
+        isValidId(data.updatedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTalentAssessment(data, companyId, assessmentId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'employeeId', 'departmentId', 'employmentStatus',
+          'periodId', 'periodLabel', 'performanceBand', 'performanceSourceEvalIds',
+          'performanceEvidenceNotes', 'potentialBand', 'potentialSignals',
+          'potentialEvidenceCount', 'potentialInsufficientReasons',
+          'computedBoxKey', 'finalBoxKey', 'promotionReadiness',
+          'requiresAdditionalDevelopment', 'manualOverrideApplied',
+          'approvalStatus', 'evidenceSnapshot', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'employeeId', 'linkedEmployeeUserId', 'departmentId',
+          'branchId', 'positionId', 'jobFamily', 'jobLevel', 'employmentStatus',
+          'managerEmployeeId', 'periodId', 'periodLabel', 'performanceScore',
+          'performanceBand', 'performanceSourceEvalIds', 'performanceEvidenceNotes',
+          'potentialScore', 'potentialBand', 'potentialSignals',
+          'potentialEvidenceCount', 'potentialInsufficientReasons',
+          'computedBoxKey', 'finalBoxKey', 'promotionReadiness',
+          'requiresAdditionalDevelopment', 'manualOverrideApplied',
+          'overrideReason', 'overrideBy', 'overrideByName', 'overrideAt',
+          'approvalStatus', 'hrApprovedBy', 'hrApprovedByName', 'hrApprovedAt',
+          'hrApprovalNotes', 'evidenceSnapshot', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == assessmentId &&
+        data.companyId == companyId &&
+        isValidId(data.employeeId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/employees/$(data.employeeId)) &&
+        (!('linkedEmployeeUserId' in data) || isValidOptionalId(data.linkedEmployeeUserId)) &&
+        isValidId(data.departmentId) &&
+        (!('branchId' in data) || isValidOptionalId(data.branchId)) &&
+        (!('positionId' in data) || isValidOptionalId(data.positionId)) &&
+        (!('jobFamily' in data) || (data.jobFamily is string && data.jobFamily.size() <= 100)) &&
+        (!('jobLevel' in data) || (data.jobLevel is string && data.jobLevel in ['entry', 'specialist', 'senior', 'lead', 'manager', 'director', 'executive'])) &&
+        data.employmentStatus is string && data.employmentStatus in ['active', 'on_leave', 'suspended', 'resigned', 'terminated', 'retired'] &&
+        (!('managerEmployeeId' in data) || isValidOptionalId(data.managerEmployeeId)) &&
+        data.periodId is string && data.periodId.size() >= 1 && data.periodId.size() <= 64 &&
+        data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 80 &&
+        (!('performanceScore' in data) || data.performanceScore == null || (data.performanceScore is number && data.performanceScore >= 0 && data.performanceScore <= 100)) &&
+        data.performanceBand is string && data.performanceBand in ['high', 'medium', 'developing', 'insufficient_evidence'] &&
+        isBoundedStringList(data.performanceSourceEvalIds, 25) &&
+        data.performanceEvidenceNotes is string && data.performanceEvidenceNotes.size() <= 800 &&
+        (!('potentialScore' in data) || data.potentialScore == null || (data.potentialScore is number && data.potentialScore >= 0 && data.potentialScore <= 100)) &&
+        data.potentialBand is string && data.potentialBand in ['high', 'medium', 'developing', 'insufficient_evidence'] &&
+        data.potentialSignals is map &&
+        data.potentialEvidenceCount is int && data.potentialEvidenceCount >= 0 && data.potentialEvidenceCount <= 7 &&
+        isBoundedStringList(data.potentialInsufficientReasons, 15) &&
+        data.computedBoxKey is string && data.computedBoxKey in ['high_perf_high_pot', 'high_perf_med_pot', 'high_perf_dev_pot', 'med_perf_high_pot', 'med_perf_med_pot', 'med_perf_dev_pot', 'dev_perf_high_pot', 'dev_perf_med_pot', 'dev_perf_dev_pot', 'insufficient_evidence'] &&
+        data.finalBoxKey is string && data.finalBoxKey in ['high_perf_high_pot', 'high_perf_med_pot', 'high_perf_dev_pot', 'med_perf_high_pot', 'med_perf_med_pot', 'med_perf_dev_pot', 'dev_perf_high_pot', 'dev_perf_med_pot', 'dev_perf_dev_pot', 'insufficient_evidence'] &&
+        data.promotionReadiness is string && data.promotionReadiness in ['ready_for_consideration', 'developing_readiness', 'not_ready', 'insufficient_evidence'] &&
+        data.requiresAdditionalDevelopment is bool &&
+        data.manualOverrideApplied is bool &&
+        (!data.manualOverrideApplied || ('overrideReason' in data && data.overrideReason is string && data.overrideReason.size() >= 5)) &&
+        (!('overrideReason' in data) || data.overrideReason is string) &&
+        (!('overrideBy' in data) || isValidOptionalId(data.overrideBy)) &&
+        (!('overrideByName' in data) || data.overrideByName is string) &&
+        (!('overrideAt' in data) || data.overrideAt is string) &&
+        data.approvalStatus is string && data.approvalStatus in ['draft', 'pending_hr_approval', 'hr_approved', 'rejected'] &&
+        (!('hrApprovedBy' in data) || isValidOptionalId(data.hrApprovedBy)) &&
+        (!('hrApprovedByName' in data) || data.hrApprovedByName is string) &&
+        (!('hrApprovedAt' in data) || data.hrApprovedAt is string) &&
+        (!('hrApprovalNotes' in data) || data.hrApprovalNotes is string) &&
+        data.evidenceSnapshot is map &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSuccessionPlan(data, companyId, planId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'positionId', 'positionTitle', 'departmentId',
+          'jobFamily', 'jobLevel', 'criticality', 'importanceScore',
+          'vacancyImpactSummary', 'coverageStatus', 'successors',
+          'advisoryNotice', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'positionId', 'positionTitle', 'positionTitleAr',
+          'departmentId', 'branchId', 'jobFamily', 'jobLevel', 'criticality',
+          'importanceScore', 'vacancyImpactSummary', 'incumbentEmployeeId',
+          'incumbentEmployeeName', 'coverageStatus', 'successors',
+          'advisoryNotice', 'lastReviewedBy', 'lastReviewedByName',
+          'lastReviewedAt', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == planId &&
+        data.companyId == companyId &&
+        isValidId(data.positionId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/positions/$(data.positionId)) &&
+        data.positionTitle is string && data.positionTitle.size() >= 2 && data.positionTitle.size() <= 160 &&
+        (!('positionTitleAr' in data) || (data.positionTitleAr is string && data.positionTitleAr.size() <= 160)) &&
+        isValidId(data.departmentId) &&
+        (!('branchId' in data) || isValidOptionalId(data.branchId)) &&
+        data.jobFamily is string && data.jobFamily.size() >= 1 && data.jobFamily.size() <= 100 &&
+        data.jobLevel is string && data.jobLevel in ['entry', 'specialist', 'senior', 'lead', 'manager', 'director', 'executive'] &&
+        data.criticality is string && data.criticality in ['mission_critical', 'high', 'medium'] &&
+        data.importanceScore is int && data.importanceScore >= 1 && data.importanceScore <= 100 &&
+        data.vacancyImpactSummary is string && data.vacancyImpactSummary.size() <= 1000 &&
+        (!('incumbentEmployeeId' in data) || isValidOptionalId(data.incumbentEmployeeId)) &&
+        (!('incumbentEmployeeName' in data) || (data.incumbentEmployeeName is string && data.incumbentEmployeeName.size() <= 140)) &&
+        data.coverageStatus is string && data.coverageStatus in ['covered_ready_now', 'pipeline_in_progress', 'no_identified_successor'] &&
+        data.successors is list && data.successors.size() <= 10 && (data.successors.size() == 0 || data.successors[0] is map) &&
+        data.advisoryNotice is string && data.advisoryNotice.size() >= 10 && data.advisoryNotice.size() <= 400 &&
+        (!('lastReviewedBy' in data) || isValidOptionalId(data.lastReviewedBy)) &&
+        (!('lastReviewedByName' in data) || (data.lastReviewedByName is string && data.lastReviewedByName.size() <= 120)) &&
+        (!('lastReviewedAt' in data) || (data.lastReviewedAt is string && data.lastReviewedAt.size() <= 64)) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRetentionRecord(data, companyId, recordId) {
+      return data.keys().hasAll([
+          'id', 'companyId', 'periodLabel', 'departmentId',
+          'headcountStart', 'headcountEnd', 'voluntaryExits', 'involuntaryExits',
+          'retirements', 'internalTransfersIn', 'internalTransfersOut',
+          'documentedConcernThemes', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'companyId', 'periodLabel', 'departmentId', 'branchId',
+          'headcountStart', 'headcountEnd', 'voluntaryExits', 'involuntaryExits',
+          'retirements', 'internalTransfersIn', 'internalTransfersOut',
+          'engagementSurveyScore', 'documentedConcernThemes', 'notes',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == recordId &&
+        data.companyId == companyId &&
+        data.periodLabel is string && data.periodLabel.size() >= 2 && data.periodLabel.size() <= 64 &&
+        isValidId(data.departmentId) &&
+        exists(/databases/$(database)/documents/companies/$(companyId)/departments/$(data.departmentId)) &&
+        (!('branchId' in data) || isValidOptionalId(data.branchId)) &&
+        data.headcountStart is int && data.headcountStart >= 0 && data.headcountStart <= 100000 &&
+        data.headcountEnd is int && data.headcountEnd >= 0 && data.headcountEnd <= 100000 &&
+        data.voluntaryExits is int && data.voluntaryExits >= 0 && data.voluntaryExits <= 100000 &&
+        data.involuntaryExits is int && data.involuntaryExits >= 0 && data.involuntaryExits <= 100000 &&
+        data.retirements is int && data.retirements >= 0 && data.retirements <= 100000 &&
+        data.internalTransfersIn is int && data.internalTransfersIn >= 0 && data.internalTransfersIn <= 100000 &&
+        data.internalTransfersOut is int && data.internalTransfersOut >= 0 && data.internalTransfersOut <= 100000 &&
+        (!('engagementSurveyScore' in data) || data.engagementSurveyScore == null || (data.engagementSurveyScore is number && data.engagementSurveyScore >= 0 && data.engagementSurveyScore <= 100)) &&
+        isBoundedStringList(data.documentedConcernThemes, 20) &&
+        (!('notes' in data) || data.notes is string) &&
+        data.createdBy is string && isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================
+    // Phase 4.0 SaaS Validation Helpers (Compact & Strict)
+    // =========================================================
+    function isValidPlatformAdmin(d, uid) {
+      return d.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+        d.uid == uid && d.email is string && d.displayName is string &&
+        d.role in ['platform_owner', 'platform_admin', 'billing_admin', 'support_admin', 'platform_analyst'] &&
+        d.active is bool && isValidId(d.createdBy) && d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidSubscriptionPlan(d, planId) {
+      return d.keys().hasAll(['id', 'code', 'name', 'nameAr', 'monthlyPrice', 'annualPrice', 'currency', 'countInactiveEmployeesTowardLimit', 'monthlyAiRequestsLimit', 'storageLimitMb', 'monthlyExportsLimit', 'trialEligible', 'defaultTrialDays', 'allowedBillingIntervals', 'features', 'availableForNewCustomers', 'isActive', 'isCustomEnterprise', 'sortOrder', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        d.id == planId && d.code is string && d.name is string && d.nameAr is string &&
+        d.monthlyPrice is number && d.monthlyPrice >= 0 && d.annualPrice is number && d.annualPrice >= 0 &&
+        d.monthlyAiRequestsLimit is int && d.storageLimitMb is int && d.monthlyExportsLimit is int &&
+        d.allowedBillingIntervals is list && d.features is map &&
+        isValidId(d.updatedBy) && d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidTenantSubscription(d, cid) {
+      return d.keys().hasAll(['companyId', 'planId', 'planCode', 'planName', 'status', 'billingInterval', 'currency', 'unitPrice', 'currentPeriodStart', 'currentPeriodEnd', 'cancelAtPeriodEnd', 'autoRenew', 'paymentMode', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        d.companyId == cid && d.planId is string && d.planCode is string && d.planName is string &&
+        d.status in ['trial', 'active', 'past_due', 'suspended', 'cancelled', 'expired', 'pending_activation'] &&
+        d.billingInterval in ['monthly', 'annual'] && d.unitPrice is number && d.unitPrice >= 0 &&
+        d.cancelAtPeriodEnd is bool && d.autoRenew is bool &&
+        d.paymentMode in ['trial', 'manual', 'test', 'verified_live'] &&
+        isValidId(d.updatedBy) && d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidUsageMeter(d, mid) {
+      return d.keys().hasAll(['id', 'companyId', 'periodKey', 'activeEmployeesCount', 'inactiveEmployeesCount', 'aiRequestsCount', 'cvParsingCount', 'aiEvalJobCount', 'aiDevelopmentCount', 'aiCopilotCount', 'storageUsedBytes', 'exportsCount', 'warnedThresholds', 'updatedAt']) &&
+        d.id == mid && isValidId(d.companyId) && d.periodKey is string &&
+        d.aiRequestsCount is int && d.aiRequestsCount >= 0 && d.storageUsedBytes is int && d.storageUsedBytes >= 0 &&
+        d.exportsCount is int && d.exportsCount >= 0 && d.warnedThresholds is list && d.updatedAt is timestamp;
+    }
+
+    function isValidBillingInvoice(d, cid, id) {
+      return d.keys().hasAll(['id', 'invoiceNumber', 'documentType', 'companyId', 'companyName', 'subscriptionPlanId', 'planName', 'billingInterval', 'periodStart', 'periodEnd', 'issueDate', 'dueDate', 'lineItems', 'subtotal', 'discountAmount', 'taxRatePercent', 'taxAmount', 'totalAmount', 'currency', 'status', 'paymentMode', 'paymentProvider', 'createdBy', 'createdAt', 'updatedAt']) &&
+        d.id == id && d.companyId == cid && d.documentType in ['invoice', 'credit_note'] &&
+        d.lineItems is list && d.subtotal is number && d.taxRatePercent is number && d.taxRatePercent >= 0 && d.taxAmount is number && d.totalAmount is number &&
+        d.status in ['draft', 'issued', 'paid', 'overdue', 'void', 'refunded', 'partially_refunded'] &&
+        d.paymentMode in ['manual', 'test', 'verified_live'] &&
+        isValidId(d.createdBy) && d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRecord(d, cid, id) {
+      return d.keys().hasAll(['id', 'companyId', 'companyName', 'invoiceId', 'invoiceNumber', 'amount', 'currency', 'paymentDate', 'paymentMethod', 'paymentMode', 'provider', 'referenceNumber', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        d.id == id && d.companyId == cid && d.amount is number &&
+        d.paymentMode in ['manual', 'test', 'verified_live'] &&
+        d.status in ['pending_verification', 'verified', 'failed', 'refunded', 'adjusted', 'cancelled'] &&
+        isValidId(d.createdBy) && d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    // =========================================================
+    // Collection Rules
+    // =========================================================
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isSuperAdmin() && isValidId(userId) && isValidAdminUser(incoming(), userId) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isVerifiedUser() && isOwner(userId) && isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'preferredLocale', 'activeCompanyId', 'updatedAt'])) ||
+          isSuperAdmin()
+        );
+      allow delete: if false;
+
+      match /private/info {
+        allow get: if isValidId(userId) && (isOwner(userId) || isSuperAdmin());
+        allow list: if false;
+        allow create: if isVerifiedUser() && isOwner(userId) && isValidId(userId) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() && isValidId(userId) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time && (
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'updatedAt'])) ||
+            isSuperAdmin()
+          );
+        allow delete: if false;
+      }
+
+      match /memberships/{companyId} {
+        allow get: if isValidId(userId) && isValidId(companyId) && (isOwner(userId) || isSuperAdmin());
+        allow list: if isSignedIn() && (isOwner(userId) || isSuperAdmin());
+        allow create: if isVerifiedUser() && isValidId(userId) && isValidId(companyId) &&
+          isValidUserMembershipPointer(incoming(), userId, companyId) &&
+          incoming().joinedAt == request.time &&
+          (isOwner(userId) || isCompanyAdmin(companyId) || isSuperAdmin()) &&
+          (
+            exists(/databases/$(database)/documents/companies/$(companyId)/members/$(userId)) ||
+            getAfter(/databases/$(database)/documents/companies/$(companyId)/members/$(userId)).data.role == incoming().role
+          );
+        allow update: if isVerifiedUser() && isValidId(userId) && isValidId(companyId) &&
+          isValidUserMembershipPointer(incoming(), userId, companyId) &&
+          incoming().companyId == existing().companyId &&
+          incoming().userId == existing().userId &&
+          incoming().joinedAt == existing().joinedAt && (
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'companyNameAr', 'industry']) && isCompanyAdmin(companyId)) ||
+            (isCompanyAdmin(companyId) && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'companyName', 'companyNameAr', 'industry'])) ||
+            isSuperAdmin()
+          );
+        allow delete: if isSuperAdmin() || isCompanyAdmin(companyId);
+      }
+    }
+
+    match /platformAdmins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isPlatformStaff());
+      allow list: if isPlatformStaff();
+      allow create: if isVerifiedUser() && isValidId(adminUid) && isValidPlatformAdmin(incoming(), adminUid) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time && (
+          isPlatformRole(['platform_owner']) ||
+          (adminUid == request.auth.uid && incoming().role == 'platform_owner' && incoming().active == true && incoming().createdBy == request.auth.uid && isSuperAdmin() && !exists(/databases/$(database)/documents/platformSettings/bootstrapLock))
+        );
+      allow update: if isPlatformRole(['platform_owner']) && isValidId(adminUid) && isValidPlatformAdmin(incoming(), adminUid) &&
+        incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /platformSettings/{settingId} {
+      allow get: if isVerifiedUser() && (settingId == 'config' || isPlatformStaff());
+      allow list: if isPlatformStaff();
+      allow create: if isVerifiedUser() && (
+        (settingId == 'config' && isPlatformRole(['platform_owner', 'platform_admin']) && incoming().id == 'config' && incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time) ||
+        (settingId == 'bootstrapLock' && isSuperAdmin() && incoming().lockedBy == request.auth.uid && incoming().lockedAt == request.time)
+      );
+      allow update: if settingId == 'config' && isPlatformRole(['platform_owner', 'platform_admin']) && incoming().id == 'config' && incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /subscriptionPlans/{planId} {
+      allow get, list: if isVerifiedUser();
+      allow create: if (isPlatformRole(['platform_owner', 'platform_admin']) || isSuperAdmin()) && isValidId(planId) && isValidSubscriptionPlan(incoming(), planId) &&
+        incoming().updatedBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if (isPlatformRole(['platform_owner', 'platform_admin']) || isSuperAdmin()) && isValidId(planId) && isValidSubscriptionPlan(incoming(), planId) &&
+        incoming().id == existing().id && incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /tenantSubscriptions/{companyId} {
+      allow get: if isValidId(companyId) && (isCompanyActiveMember(companyId) || isPlatformStaff());
+      allow list: if isPlatformStaff();
+      allow create: if isVerifiedUser() && isValidId(companyId) && isValidTenantSubscription(incoming(), companyId) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time && (
+          isPlatformBilling() ||
+          (isCompanyAdmin(companyId) && incoming().status in ['trial', 'pending_activation'] && incoming().paymentMode in ['trial', 'manual'] && !('customAgreementPrice' in incoming()) && !('customMaxActiveEmployees' in incoming()) && !('customMonthlyAiRequestsLimit' in incoming()) && !('customStorageLimitMb' in incoming()) && !('customFeatureOverrides' in incoming()))
+        );
+      allow update: if isVerifiedUser() && isValidId(companyId) && isValidTenantSubscription(incoming(), companyId) &&
+        incoming().companyId == existing().companyId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+          isPlatformBilling() ||
+          (isCompanyAdmin(companyId) && incoming().diff(existing()).affectedKeys().hasOnly(['billingContactName', 'billingContactEmail', 'billingContactPhone', 'billingAddress', 'taxNumber', 'cancelAtPeriodEnd', 'cancelledAt', 'cancellationReason', 'autoRenew', 'updatedBy', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /usageMeters/{meterId} {
+      allow get: if isVerifiedUser() && (isPlatformStaff() || isCompanyActiveMember(existing().companyId));
+      allow list: if isPlatformStaff();
+      allow create: if isVerifiedUser() && isValidUsageMeter(incoming(), meterId) && incoming().updatedAt == request.time &&
+        (isPlatformBilling() || isCompanyActiveMember(incoming().companyId));
+      allow update: if isVerifiedUser() && isValidUsageMeter(incoming(), meterId) &&
+        incoming().id == existing().id && incoming().companyId == existing().companyId && incoming().periodKey == existing().periodKey &&
+        incoming().updatedAt == request.time && (
+          isPlatformBilling() ||
+          (isCompanyActiveMember(existing().companyId) && incoming().aiRequestsCount >= existing().aiRequestsCount && incoming().storageUsedBytes >= existing().storageUsedBytes && incoming().exportsCount >= existing().exportsCount)
+        );
+      allow delete: if false;
+    }
+
+    match /billingWebhooks/{webhookId} {
+      allow get, list: if isPlatformStaff();
+      allow create: if isPlatformBilling() && incoming().keys().hasAll(['id', 'provider', 'eventType', 'signatureVerified', 'processed', 'processingStatus', 'payloadSummary', 'receivedAt', 'createdAt']) &&
+        incoming().id == webhookId && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /platformAuditLogs/{logId} {
+      allow get, list: if isPlatformStaff();
+      allow create: if isPlatformStaff() && isValidId(logId) &&
+        incoming().keys().hasAll(['id', 'actorUid', 'actorName', 'actorPlatformRole', 'action', 'entityType', 'entityId', 'summary', 'createdAt']) &&
+        incoming().id == logId && incoming().actorUid == request.auth.uid && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /companies/{companyId} {
+      allow get: if isValidId(companyId) && (isCompanyActiveMember(companyId) || isPlatformStaff());
+      allow list: if isPlatformStaff();
+      allow create: if isVerifiedUser() && isValidId(companyId) &&
+        isValidCompany(incoming(), companyId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().subscriptionTier in ['trial', 'starter', 'business', 'professional', 'enterprise'] &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/companies/$(companyId)/members/$(request.auth.uid));
+      allow update: if isVerifiedUser() && isValidId(companyId) &&
+        isValidCompany(incoming(), companyId) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isCompanyAdmin(companyId) && existing().status == 'active' && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameAr', 'website', 'emailDomain', 'country', 'industry', 'size', 'logoUrl', 'onboardingCompleted', 'updatedAt'])) ||
+          (isPlatformBilling() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameAr', 'website', 'emailDomain', 'country', 'industry', 'size', 'logoUrl', 'subscriptionTier', 'status', 'onboardingCompleted', 'updatedAt']))
+        );
+      allow delete: if false;
+
+      match /members/{memberUid} {
+        allow get: if isValidId(companyId) && isValidId(memberUid) && (
+          isCompanyActiveMember(companyId) ||
+          (isVerifiedUser() && isOwner(memberUid)) ||
+          isSuperAdmin()
+        );
+        allow list: if isCompanyActiveMember(companyId) || isSuperAdmin();
+        allow create: if isVerifiedUser() && isValidId(companyId) && isValidId(memberUid) &&
+          isValidCompanyMember(incoming(), companyId, memberUid) &&
+          incoming().joinedAt == request.time &&
+          incoming().updatedAt == request.time && (
+            (
+              memberUid == request.auth.uid &&
+              incoming().role == 'company_owner' &&
+              incoming().status == 'active' &&
+              getAfter(/databases/$(database)/documents/companies/$(companyId)).data.ownerId == request.auth.uid
+            ) ||
+            (isCompanyAdmin(companyId) && incoming().role != 'super_admin') ||
+            isSuperAdmin()
+          );
+        allow update: if isVerifiedUser() && isValidId(companyId) && isValidId(memberUid) &&
+          isValidCompanyMember(incoming(), companyId, memberUid) &&
+          incoming().userId == existing().userId &&
+          incoming().companyId == existing().companyId &&
+          incoming().joinedAt == existing().joinedAt &&
+          incoming().updatedAt == request.time && (
+            (isOwner(memberUid) && existing().status == 'active' && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])) ||
+            (isCompanyAdmin(companyId) && incoming().role != 'super_admin' && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'departmentId', 'jobTitle', 'status', 'updatedAt'])) ||
+            isSuperAdmin()
+          );
+        allow delete: if isSuperAdmin() || (isCompanyAdmin(companyId) && memberUid != request.auth.uid);
+      }
+
+      // Company Branches
+      match /branches/{branchId} {
+        allow read: if isCompanyActiveMember(companyId) || isSuperAdmin();
+        allow create: if isValidId(branchId) &&
+          isValidBranch(incoming(), companyId, branchId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyAdmin(companyId) || isSuperAdmin());
+        allow update: if isValidId(branchId) &&
+          isValidBranch(incoming(), companyId, branchId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (isCompanyAdmin(companyId) && existing().status != 'archived' && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameAr', 'code', 'country', 'city', 'isHeadquarters', 'status', 'updatedAt'])) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      // Departments, Subdepartments, Org Units & Teams
+      match /departments/{departmentId} {
+        allow read: if isCompanyActiveMember(companyId) || isSuperAdmin();
+        allow create: if isValidId(departmentId) &&
+          isValidDepartment(incoming(), companyId, departmentId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyManager(companyId) || isSuperAdmin());
+        allow update: if isValidId(departmentId) &&
+          isValidDepartment(incoming(), companyId, departmentId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (isCompanyManager(companyId) && existing().status != 'archived' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'nameAr', 'code', 'description', 'parentDepartmentId', 'branchId', 'unitType',
+              'headcountTarget', 'currentHeadcount', 'managerName', 'managerEmployeeId', 'status', 'updatedAt'
+            ])) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      // Positions, Job Descriptions & KPIs
+      match /positions/{positionId} {
+        allow read: if isCompanyActiveMember(companyId) || isSuperAdmin();
+        allow create: if isValidId(positionId) &&
+          isValidPosition(incoming(), companyId, positionId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyManager(companyId) || isSuperAdmin());
+        allow update: if isValidId(positionId) &&
+          isValidPosition(incoming(), companyId, positionId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (isCompanyManager(companyId) && existing().approvalStatus != 'archived' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'titleAr', 'code', 'departmentId', 'jobFamily', 'jobLevel',
+              'reportsToPositionId', 'approvedCount', 'occupiedCount', 'jobPurpose',
+              'responsibilities', 'dailyDuties', 'requiredQualifications', 'requiredExperienceYears',
+              'technicalCompetencies', 'behavioralCompetencies', 'certifications', 'requiredSkills',
+              'kpis', 'evaluationWeights', 'aiGenerated', 'approvalStatus', 'approvedBy', 'updatedAt'
+            ])) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      // Employees (Non-PII directory + isolated private subcollection)
+      match /employees/{employeeId} {
+        allow read: if isCompanyLeadershipOrSupervisor(companyId) ||
+          (isCompanyActiveMember(companyId) && existing().linkedUserId == request.auth.uid) ||
+          isSuperAdmin();
+        allow create: if isValidId(employeeId) &&
+          isValidEmployee(incoming(), companyId, employeeId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyManager(companyId) || isSuperAdmin());
+        allow update: if isValidId(employeeId) &&
+          isValidEmployee(incoming(), companyId, employeeId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (isCompanyManager(companyId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'employeeNumber', 'fullName', 'fullNameAr', 'status', 'departmentId', 'positionId',
+              'branchId', 'managerEmployeeId', 'hireDate', 'employmentHistory', 'trainingHistory',
+              'certifications', 'skills', 'education', 'languages', 'previousEvaluationsSummary',
+              'linkedUserId', 'updatedAt'
+            ])) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+
+        // Protected Employee PII & CV Documents
+        match /private/contact {
+          allow get: if isValidId(employeeId) && (
+            isCompanyManager(companyId) ||
+            (isCompanyActiveMember(companyId) &&
+              get(/databases/$(database)/documents/companies/$(companyId)/employees/$(employeeId)).data.linkedUserId == request.auth.uid) ||
+            isSuperAdmin()
+          );
+          allow list: if false;
+          allow create: if isValidId(employeeId) &&
+            isValidEmployeePrivateContact(incoming(), companyId, employeeId) &&
+            incoming().updatedAt == request.time &&
+            (isCompanyManager(companyId) || isSuperAdmin());
+          allow update: if isValidId(employeeId) &&
+            isValidEmployeePrivateContact(incoming(), companyId, employeeId) &&
+            incoming().employeeId == existing().employeeId &&
+            incoming().companyId == existing().companyId &&
+            incoming().updatedAt == request.time && (
+              (isCompanyManager(companyId) && incoming().diff(existing()).affectedKeys().hasOnly([
+                'email', 'phone', 'nationalIdRef', 'cvFileName', 'cvStoragePath', 'cvDownloadUrl', 'documents', 'updatedAt'
+              ])) ||
+              isSuperAdmin()
+            );
+          allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+        }
+      }
+
+      // CV Submissions Queue (Protected to Management/HR)
+      match /cvSubmissions/{submissionId} {
+        allow read: if isCompanyManager(companyId) || isSuperAdmin();
+        allow create: if isValidId(submissionId) &&
+          isValidCvSubmission(incoming(), companyId, submissionId) &&
+          incoming().uploadedBy == request.auth.uid &&
+          incoming().status == 'pending_review' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyManager(companyId) || isSuperAdmin());
+        allow update: if isValidId(submissionId) &&
+          isValidCvSubmission(incoming(), companyId, submissionId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().uploadedBy == existing().uploadedBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (isCompanyManager(companyId) && existing().status == 'pending_review' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'extractedData', 'duplicateMatchEmployeeId', 'linkedEmployeeId', 'reviewedBy', 'updatedAt'
+            ])) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      // AI Employee-to-Position Matches
+      match /positionMatches/{matchId} {
+        allow read: if isCompanyLeadershipOrSupervisor(companyId) || isSuperAdmin();
+        allow create: if isValidId(matchId) &&
+          isValidPositionMatch(incoming(), companyId, matchId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().reviewStatus == 'pending' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyManager(companyId) || isSuperAdmin());
+        allow update: if isValidId(matchId) &&
+          isValidPositionMatch(incoming(), companyId, matchId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().employeeId == existing().employeeId &&
+          incoming().positionId == existing().positionId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (isCompanyManager(companyId) && existing().reviewStatus == 'pending' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'reviewStatus', 'reviewedBy', 'updatedAt'
+            ])) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      // Immutable Audit Logs
+      match /auditLogs/{logId} {
+        allow read: if isCompanyAdmin(companyId) || isSuperAdmin();
+        allow create: if isValidId(logId) &&
+          isValidAuditLog(incoming(), companyId, logId) &&
+          incoming().createdAt == request.time && (
+            isCompanyLeadershipOrSupervisor(companyId) ||
+            (
+              isCompanyActiveMember(companyId) &&
+              isValidId(incoming().entityId) && (
+                (
+                  incoming().entityType == 'evaluation' &&
+                  incoming().action in ['save_self_assessment', 'submit_self_assessment', 'upload_evaluation_evidence'] &&
+                  exists(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(incoming().entityId)) &&
+                  get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(incoming().entityId)).data.linkedEmployeeUserId == request.auth.uid
+                ) ||
+                (
+                  incoming().entityType == 'objectiveTask' &&
+                  incoming().action in ['update_task_progress', 'upload_objective_evidence'] &&
+                  exists(/databases/$(database)/documents/companies/$(companyId)/objectiveTasks/$(incoming().entityId)) &&
+                  get(/databases/$(database)/documents/companies/$(companyId)/objectiveTasks/$(incoming().entityId)).data.linkedEmployeeUserId == request.auth.uid
+                ) ||
+                (
+                  incoming().entityType == 'kpiMeasurement' &&
+                  incoming().action == 'submit_kpi_measurement' &&
+                  exists(/databases/$(database)/documents/companies/$(companyId)/kpiMeasurements/$(incoming().entityId)) &&
+                  get(/databases/$(database)/documents/companies/$(companyId)/kpiMeasurements/$(incoming().entityId)).data.linkedEmployeeUserId == request.auth.uid
+                ) ||
+                (
+                  incoming().entityType == 'checkIn' &&
+                  incoming().action == 'acknowledge_checkin' &&
+                  exists(/databases/$(database)/documents/companies/$(companyId)/checkIns/$(incoming().entityId)) &&
+                  get(/databases/$(database)/documents/companies/$(companyId)/checkIns/$(incoming().entityId)).data.linkedEmployeeUserId == request.auth.uid
+                )
+              )
+            ) ||
+            isSuperAdmin()
+          );
+        allow update, delete: if false;
+      }
+
+      // Tenant-Isolated Notifications
+      match /notifications/{notificationId} {
+        allow read: if (isCompanyActiveMember(companyId) && existing().recipientUid == request.auth.uid) || isSuperAdmin();
+        allow create: if isValidId(notificationId) &&
+          isValidNotification(incoming(), companyId, notificationId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            (isCompanyActiveMember(companyId) && incoming().recipientUid == request.auth.uid) ||
+            isCompanyLeadershipOrSupervisor(companyId) ||
+            isSuperAdmin()
+          );
+        allow update: if isValidId(notificationId) &&
+          isValidNotification(incoming(), companyId, notificationId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().recipientUid == existing().recipientUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (isCompanyActiveMember(companyId) && existing().recipientUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'readAt', 'updatedAt'])) ||
+            isSuperAdmin()
+          );
+        allow delete: if isSuperAdmin() || (isCompanyActiveMember(companyId) && existing().recipientUid == request.auth.uid);
+      }
+
+      // Configurable Evaluation Frameworks
+      match /evaluationFrameworks/{frameworkId} {
+        allow read: if isCompanyActiveMember(companyId) || isSuperAdmin();
+        allow create: if isValidId(frameworkId) &&
+          isValidEvaluationFramework(incoming(), companyId, frameworkId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyAdmin(companyId) || isSuperAdmin());
+        allow update: if isValidEvaluationFramework(incoming(), companyId, frameworkId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (isCompanyAdmin(companyId) && existing().status != 'archived' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'nameAr', 'categories', 'scaleMin', 'scaleMax', 'grades',
+              'defaultFrequency', 'approvalWorkflow', 'applicableDepartmentIds',
+              'applicableJobFamilies', 'applicablePositionIds', 'isDefault', 'status', 'updatedAt'
+            ])) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      // Position-Specific Evaluation Templates
+      match /evaluationTemplates/{templateId} {
+        allow read: if isCompanyActiveMember(companyId) || isSuperAdmin();
+        allow create: if isValidId(templateId) &&
+          isValidEvaluationTemplate(incoming(), companyId, templateId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            isCompanyAdmin(companyId) ||
+            (isCompanyManager(companyId) && incoming().approvalStatus == 'draft') ||
+            isSuperAdmin()
+          );
+        allow update: if isValidEvaluationTemplate(incoming(), companyId, templateId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (isCompanyAdmin(companyId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'frameworkId', 'title', 'titleAr', 'description', 'positionId', 'positionTitle',
+              'jobFamily', 'categoryWeights', 'criteria', 'approvalStatus', 'approvedBy', 'updatedAt'
+            ])) ||
+            (isCompanyManager(companyId) && existing().approvalStatus == 'draft' && incoming().approvalStatus == 'draft' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'frameworkId', 'title', 'titleAr', 'description', 'positionId', 'positionTitle',
+              'jobFamily', 'categoryWeights', 'criteria', 'updatedAt'
+            ])) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      // Evaluation Cycles
+      match /evaluationCycles/{cycleId} {
+        allow read: if isCompanyActiveMember(companyId) || isSuperAdmin();
+        allow create: if isValidId(cycleId) &&
+          isValidEvaluationCycle(incoming(), companyId, cycleId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyAdmin(companyId) || isSuperAdmin());
+        allow update: if isValidEvaluationCycle(incoming(), companyId, cycleId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (isCompanyAdmin(companyId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'nameAr', 'cycleType', 'periodLabel', 'frameworkId',
+              'startDate', 'endDate', 'measurementCutoffDate', 'selfAssessmentDeadline', 'managerReviewDeadline',
+              'departmentIds', 'positionIds', 'employeeIds', 'status', 'updatedAt'
+            ])) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      // Assigned Employee Evaluations & Immutable Historical Snapshots
+      match /evaluations/{evaluationId} {
+        allow read: if isCompanyLeadershipOrSupervisor(companyId) ||
+          (isCompanyActiveMember(companyId) && existing().linkedEmployeeUserId == request.auth.uid) ||
+          isSuperAdmin();
+        allow create: if isValidId(evaluationId) &&
+          isValidEmployeeEvaluation(incoming(), companyId, evaluationId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().status == 'not_started' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyAdmin(companyId) || isSuperAdmin());
+        allow update: if isValidId(evaluationId) &&
+          isValidEmployeeEvaluation(incoming(), companyId, evaluationId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().cycleId == existing().cycleId &&
+          incoming().employeeId == existing().employeeId &&
+          incoming().templateId == existing().templateId &&
+          incoming().frameworkId == existing().frameworkId &&
+          incoming().snapshot == existing().snapshot &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (
+              isCompanyActiveMember(companyId) &&
+              existing().linkedEmployeeUserId == request.auth.uid &&
+              existing().status in ['not_started', 'in_progress', 'returned_for_revision'] &&
+              incoming().status in ['in_progress', 'awaiting_manager'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'selfSubmittedAt', 'updatedAt'])
+            ) ||
+            (
+              isCompanyLeadershipOrSupervisor(companyId) &&
+              existing().linkedEmployeeUserId != request.auth.uid &&
+              (isCompanyManager(companyId) || existing().evaluatorUid == request.auth.uid) &&
+              (incoming().status != 'approved' || isCompanyAdmin(companyId) || existing().snapshot.approvalWorkflow == 'manager_only') &&
+              (incoming().status != 'closed' || isCompanyAdmin(companyId)) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'evaluatorEmployeeId', 'evaluatorUid', 'evaluatorName', 'dueDate',
+                'status', 'selfSubmittedAt', 'managerSubmittedAt', 'approvedAt', 'approvedBy',
+                'returnedReason', 'calculatedScore', 'gradeLabel', 'gradeLabelAr',
+                'gradeColor', 'insufficientDataReason', 'updatedAt'
+              ])
+            ) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+
+        match /selfAssessment/current {
+          allow get: if isValidId(evaluationId) && (
+            isCompanyLeadershipOrSupervisor(companyId) ||
+            (isCompanyActiveMember(companyId) &&
+              get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.linkedEmployeeUserId == request.auth.uid) ||
+            isSuperAdmin()
+          );
+          allow list: if false;
+          allow create: if isValidId(evaluationId) &&
+            isValidSelfAssessment(incoming(), companyId, evaluationId) &&
+            incoming().submittedByUid == request.auth.uid &&
+            incoming().updatedAt == request.time && (
+              (
+                isCompanyActiveMember(companyId) &&
+                get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.linkedEmployeeUserId == request.auth.uid &&
+                get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.status in ['not_started', 'in_progress', 'returned_for_revision'] &&
+                incoming().status in ['draft', 'submitted']
+              ) ||
+              isSuperAdmin()
+            );
+          allow update: if isValidId(evaluationId) &&
+            isValidSelfAssessment(incoming(), companyId, evaluationId) &&
+            incoming().evaluationId == existing().evaluationId &&
+            incoming().companyId == existing().companyId &&
+            incoming().employeeId == existing().employeeId &&
+            incoming().updatedAt == request.time && (
+              (
+                isCompanyActiveMember(companyId) &&
+                get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.linkedEmployeeUserId == request.auth.uid &&
+                get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.status in ['not_started', 'in_progress', 'returned_for_revision'] &&
+                existing().status != 'submitted' &&
+                incoming().submittedByUid == request.auth.uid &&
+                incoming().status in ['draft', 'submitted'] &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['items', 'overallComments', 'status', 'submittedAt', 'updatedAt'])
+              ) ||
+              (
+                isCompanyLeadershipOrSupervisor(companyId) &&
+                get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.linkedEmployeeUserId != request.auth.uid &&
+                incoming().status == 'returned' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              ) ||
+              (
+                isCompanyAdmin(companyId) &&
+                incoming().status == 'returned' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              ) ||
+              isSuperAdmin()
+            );
+          allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+        }
+
+        match /managerAssessment/current {
+          allow get: if isValidId(evaluationId) && (
+            isCompanyLeadershipOrSupervisor(companyId) ||
+            (
+              isCompanyActiveMember(companyId) &&
+              get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.linkedEmployeeUserId == request.auth.uid &&
+              get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.status in ['returned_for_revision', 'manager_submitted', 'approved', 'closed']
+            ) ||
+            isSuperAdmin()
+          );
+          allow list: if false;
+          allow create: if isValidId(evaluationId) &&
+            isValidManagerAssessment(incoming(), companyId, evaluationId) &&
+            incoming().evaluatorUid == request.auth.uid &&
+            incoming().updatedAt == request.time && (
+              (
+                isCompanyLeadershipOrSupervisor(companyId) &&
+                get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.linkedEmployeeUserId != request.auth.uid &&
+                incoming().status in ['draft', 'submitted', 'returned']
+              ) ||
+              isCompanyAdmin(companyId) ||
+              isSuperAdmin()
+            );
+          allow update: if isValidId(evaluationId) &&
+            isValidManagerAssessment(incoming(), companyId, evaluationId) &&
+            incoming().evaluationId == existing().evaluationId &&
+            incoming().companyId == existing().companyId &&
+            incoming().updatedAt == request.time && (
+              (
+                isCompanyLeadershipOrSupervisor(companyId) &&
+                get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.linkedEmployeeUserId != request.auth.uid &&
+                existing().status != 'approved' &&
+                (incoming().status != 'approved' || isCompanyAdmin(companyId) || get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.snapshot.approvalWorkflow == 'manager_only') &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'evaluatorUid', 'items', 'strengths', 'weaknesses', 'trainingRecommendations',
+                  'overallComments', 'revisionReason', 'status', 'submittedAt', 'approvedAt', 'approvedBy', 'updatedAt'
+                ])
+              ) ||
+              (
+                isCompanyAdmin(companyId) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'evaluatorUid', 'items', 'strengths', 'weaknesses', 'trainingRecommendations',
+                  'overallComments', 'revisionReason', 'status', 'submittedAt', 'approvedAt', 'approvedBy', 'updatedAt'
+                ])
+              ) ||
+              isSuperAdmin()
+            );
+          allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+        }
+
+        match /evidence/{evidenceId} {
+          allow read: if isCompanyLeadershipOrSupervisor(companyId) ||
+            (isCompanyActiveMember(companyId) &&
+              get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.linkedEmployeeUserId == request.auth.uid) ||
+            isSuperAdmin();
+          allow create: if isValidId(evidenceId) &&
+            isValidEvaluationEvidence(incoming(), companyId, evaluationId, evidenceId) &&
+            incoming().uploadedByUid == request.auth.uid &&
+            incoming().createdAt == request.time && (
+              (
+                isCompanyActiveMember(companyId) &&
+                get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.linkedEmployeeUserId == request.auth.uid &&
+                get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.status in ['not_started', 'in_progress', 'returned_for_revision'] &&
+                incoming().submittedByRole == 'employee'
+              ) ||
+              (isCompanyLeadershipOrSupervisor(companyId) && incoming().submittedByRole in ['manager', 'hr']) ||
+              isSuperAdmin()
+            );
+          allow update: if false;
+          allow delete: if isCompanyAdmin(companyId) || isSuperAdmin() || (
+            isCompanyActiveMember(companyId) &&
+            existing().uploadedByUid == request.auth.uid &&
+            get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.status in ['not_started', 'in_progress', 'returned_for_revision']
+          );
+        }
+
+        match /history/{historyId} {
+          allow read: if isCompanyLeadershipOrSupervisor(companyId) ||
+            (isCompanyActiveMember(companyId) &&
+              get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.linkedEmployeeUserId == request.auth.uid) ||
+            isSuperAdmin();
+          allow create: if isValidId(historyId) &&
+            isValidEvaluationHistoryEntry(incoming(), companyId, evaluationId, historyId) &&
+            incoming().actorUid == request.auth.uid &&
+            incoming().createdAt == request.time && (
+              isCompanyLeadershipOrSupervisor(companyId) ||
+              (
+                isCompanyActiveMember(companyId) &&
+                get(/databases/$(database)/documents/companies/$(companyId)/evaluations/$(evaluationId)).data.linkedEmployeeUserId == request.auth.uid &&
+                incoming().eventType in ['self_saved', 'self_submitted']
+              ) ||
+              isSuperAdmin()
+            );
+          allow update, delete: if false;
+        }
+      }
+
+      // =========================================================
+      // Phase 3.2 — Continuous Performance, Objectives & KPI Tracking
+      // =========================================================
+
+      match /objectives/{objectiveId} {
+        allow read: if isCompanyLeadershipOrSupervisor(companyId) ||
+          (isCompanyActiveMember(companyId) && (existing().linkedEmployeeUserId == request.auth.uid || existing().scope == 'company')) ||
+          isSuperAdmin();
+        allow create: if isValidId(objectiveId) &&
+          isValidEmployeeObjective(incoming(), companyId, objectiveId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyLeadershipOrSupervisor(companyId) || isSuperAdmin());
+        allow update: if isValidId(objectiveId) &&
+          isValidEmployeeObjective(incoming(), companyId, objectiveId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (
+              isCompanyActiveMember(companyId) &&
+              existing().linkedEmployeeUserId == request.auth.uid &&
+              existing().status in ['active', 'at_risk'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['progressPercent', 'supportingEvidenceNotes', 'updatedAt'])
+            ) ||
+            (
+              isCompanyLeadershipOrSupervisor(companyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'titleAr', 'description', 'objectiveType', 'scope',
+                'parentObjectiveId', 'departmentId', 'positionId', 'branchId', 'employeeId',
+                'linkedEmployeeUserId', 'managerEmployeeId', 'managerUid', 'managerName',
+                'startDate', 'dueDate', 'targetValue', 'targetDisplay', 'measurementUnit',
+                'weight', 'priority', 'positionKpiId', 'positionKpiName', 'successCriteria',
+                'status', 'progressPercent', 'supportingEvidenceNotes', 'updatedAt'
+              ])
+            ) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      match /objectiveTasks/{taskId} {
+        allow read: if isCompanyLeadershipOrSupervisor(companyId) ||
+          (isCompanyActiveMember(companyId) && existing().linkedEmployeeUserId == request.auth.uid) ||
+          isSuperAdmin();
+        allow create: if isValidId(taskId) &&
+          isValidObjectiveTask(incoming(), companyId, taskId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyLeadershipOrSupervisor(companyId) || isSuperAdmin());
+        allow update: if isValidId(taskId) &&
+          isValidObjectiveTask(incoming(), companyId, taskId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().objectiveId == existing().objectiveId &&
+          incoming().employeeId == existing().employeeId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (
+              isCompanyActiveMember(companyId) &&
+              existing().linkedEmployeeUserId == request.auth.uid &&
+              existing().completionApprovalStatus != 'approved' &&
+              incoming().status in ['not_started', 'in_progress', 'blocked', 'completed'] &&
+              incoming().completionApprovalStatus in ['not_required', 'pending'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'completionPercent', 'status', 'employeeComments', 'supportingEvidenceSummary',
+                'evidenceStoragePath', 'evidenceFileName', 'completedAt',
+                'completionApprovalStatus', 'updatedAt'
+              ])
+            ) ||
+            (
+              isCompanyLeadershipOrSupervisor(companyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'titleAr', 'description', 'linkedEmployeeUserId', 'managerUid',
+                'departmentId', 'priority', 'startDate', 'dueDate', 'expectedDeliverable',
+                'completionPercent', 'status', 'isMilestone', 'requiresManagerApproval',
+                'completionApprovalStatus', 'employeeComments', 'managerComments',
+                'supportingEvidenceSummary', 'evidenceStoragePath', 'evidenceFileName',
+                'completedAt', 'approvedAt', 'approvedBy', 'updatedAt'
+              ])
+            ) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+
+        match /history/{historyId} {
+          allow read: if isCompanyLeadershipOrSupervisor(companyId) ||
+            (isCompanyActiveMember(companyId) &&
+              get(/databases/$(database)/documents/companies/$(companyId)/objectiveTasks/$(taskId)).data.linkedEmployeeUserId == request.auth.uid) ||
+            isSuperAdmin();
+          allow create: if isValidId(historyId) &&
+            isValidTaskProgressHistoryEntry(incoming(), companyId, taskId, historyId) &&
+            incoming().actorUid == request.auth.uid &&
+            incoming().createdAt == request.time && (
+              isCompanyLeadershipOrSupervisor(companyId) ||
+              (
+                isCompanyActiveMember(companyId) &&
+                get(/databases/$(database)/documents/companies/$(companyId)/objectiveTasks/$(taskId)).data.linkedEmployeeUserId == request.auth.uid &&
+                incoming().actionType == 'employee_update'
+              ) ||
+              isSuperAdmin()
+            );
+          allow update, delete: if false;
+        }
+      }
+
+      match /kpiMeasurements/{measurementId} {
+        allow read: if isCompanyLeadershipOrSupervisor(companyId) ||
+          (isCompanyActiveMember(companyId) && existing().linkedEmployeeUserId == request.auth.uid) ||
+          isSuperAdmin();
+        allow create: if isValidId(measurementId) &&
+          isValidKpiMeasurement(incoming(), companyId, measurementId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyLeadershipOrSupervisor(companyId) || isSuperAdmin());
+        allow update: if isValidKpiMeasurement(incoming(), companyId, measurementId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().employeeId == existing().employeeId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (
+              isCompanyActiveMember(companyId) &&
+              existing().linkedEmployeeUserId == request.auth.uid &&
+              existing().status != 'approved' &&
+              incoming().status in ['pending_measurement', 'pending_review', 'invalid'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'actualValue', 'evidenceNotes', 'evidenceStoragePath', 'evidenceFileName',
+                'achievementPercent', 'calculationValid', 'validationMessage',
+                'status', 'lastUpdatedDate', 'updatedAt'
+              ])
+            ) ||
+            (
+              isCompanyLeadershipOrSupervisor(companyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'linkedEmployeeUserId', 'departmentId', 'branchId', 'positionId', 'positionKpiId',
+                'objectiveId', 'kpiName', 'kpiNameAr', 'metricType', 'direction', 'targetValue',
+                'actualValue', 'unit', 'measurementPeriod', 'periodEndDate', 'dataSource',
+                'evidenceNotes', 'evidenceStoragePath', 'evidenceFileName', 'achievementPercent',
+                'calculationValid', 'validationMessage', 'status', 'lastUpdatedDate',
+                'responsibleEmployeeName', 'reviewedBy', 'reviewedAt', 'managerComment', 'updatedAt'
+              ])
+            ) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      match /checkIns/{checkInId} {
+        allow read: if isCompanyLeadershipOrSupervisor(companyId) ||
+          (isCompanyActiveMember(companyId) && existing().linkedEmployeeUserId == request.auth.uid) ||
+          isSuperAdmin();
+        allow create: if isValidId(checkInId) &&
+          isValidManagerCheckIn(incoming(), companyId, checkInId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyLeadershipOrSupervisor(companyId) || isSuperAdmin());
+        allow update: if isValidManagerCheckIn(incoming(), companyId, checkInId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().employeeId == existing().employeeId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (
+              isCompanyActiveMember(companyId) &&
+              existing().linkedEmployeeUserId == request.auth.uid &&
+              incoming().status == 'acknowledged' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'acknowledgedAt', 'employeeAcknowledgmentNote', 'updatedAt'
+              ])
+            ) ||
+            (
+              isCompanyLeadershipOrSupervisor(companyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'linkedEmployeeUserId', 'managerEmployeeId', 'managerUid', 'managerName',
+                'departmentId', 'branchId', 'frequency', 'scheduledDate', 'conductedDate',
+                'status', 'objectiveIds', 'progressSummary', 'challenges', 'managerFeedback',
+                'obstacles', 'correctiveActions', 'developmentNeeds', 'nextFollowUpDate',
+                'acknowledgedAt', 'employeeAcknowledgmentNote', 'updatedAt'
+              ])
+            ) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      match /performanceTimeline/{eventId} {
+        allow read: if isCompanyLeadershipOrSupervisor(companyId) ||
+          (isCompanyActiveMember(companyId) &&
+            existing().linkedEmployeeUserId == request.auth.uid &&
+            existing().visibility == 'employee_and_management') ||
+          isSuperAdmin();
+        allow create: if isValidId(eventId) &&
+          isValidPerformanceTimelineEvent(incoming(), companyId, eventId) &&
+          incoming().actorUid == request.auth.uid &&
+          incoming().createdAt == request.time && (
+            isCompanyLeadershipOrSupervisor(companyId) ||
+            (
+              isCompanyActiveMember(companyId) &&
+              incoming().linkedEmployeeUserId == request.auth.uid &&
+              incoming().visibility == 'employee_and_management'
+            ) ||
+            isSuperAdmin()
+          );
+        allow update, delete: if false;
+      }
+
+      // =========================================================
+      // Phase 3.3 — AI Learning & Development Collections
+      // =========================================================
+
+      match /skillsGapAnalyses/{analysisId} {
+        allow read: if isCompanyLeadershipOrSupervisor(companyId) ||
+          (isCompanyActiveMember(companyId) && existing().linkedEmployeeUserId == request.auth.uid) ||
+          isSuperAdmin();
+        allow create: if isValidId(analysisId) &&
+          isValidSkillsGapAnalysis(incoming(), companyId, analysisId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyLeadershipOrSupervisor(companyId) || isSuperAdmin());
+        allow update: if isValidSkillsGapAnalysis(incoming(), companyId, analysisId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().employeeId == existing().employeeId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (isCompanyLeadershipOrSupervisor(companyId) || isSuperAdmin());
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      match /developmentPlans/{planId} {
+        allow read: if isCompanyLeadershipOrSupervisor(companyId) ||
+          (isCompanyActiveMember(companyId) && existing().linkedEmployeeUserId == request.auth.uid) ||
+          isSuperAdmin();
+        allow create: if isValidId(planId) &&
+          isValidDevelopmentPlan(incoming(), companyId, planId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyLeadershipOrSupervisor(companyId) || isSuperAdmin());
+        allow update: if isValidDevelopmentPlan(incoming(), companyId, planId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().employeeId == existing().employeeId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (
+              isCompanyActiveMember(companyId) &&
+              existing().linkedEmployeeUserId == request.auth.uid &&
+              existing().approvalStatus in ['approved', 'completed'] &&
+              incoming().approvalStatus == existing().approvalStatus &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'activities', 'progressPercent', 'supportingEvidenceNotes',
+                'acknowledgedAt', 'employeeAcknowledgmentNote', 'employeeComments', 'updatedAt'
+              ])
+            ) ||
+            (
+              isCompanyLeadershipOrSupervisor(companyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'linkedEmployeeUserId', 'departmentId', 'positionId', 'positionTitle',
+                'managerEmployeeId', 'managerUid', 'managerName', 'skillsGapId',
+                'title', 'titleAr', 'developmentObjectives', 'identifiedSkillGaps',
+                'desiredCompetencyLevel', 'activities', 'targetCompletionDate', 'reviewDates',
+                'progressPercent', 'successCriteria', 'supportingEvidenceNotes',
+                'approvalStatus', 'approvedBy', 'approvedAt', 'managerComments', 'updatedAt'
+              ])
+            ) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      match /trainingCatalog/{courseId} {
+        allow read: if isCompanyActiveMember(companyId) || isSuperAdmin();
+        allow create: if isValidId(courseId) &&
+          isValidTrainingCourse(incoming(), companyId, courseId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyAdmin(companyId) || isSuperAdmin());
+        allow update: if isValidTrainingCourse(incoming(), companyId, courseId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (isCompanyAdmin(companyId) || isSuperAdmin());
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      match /trainingEnrollments/{enrollmentId} {
+        allow read: if isCompanyLeadershipOrSupervisor(companyId) ||
+          (isCompanyActiveMember(companyId) && existing().linkedEmployeeUserId == request.auth.uid) ||
+          isSuperAdmin();
+        allow create: if isValidId(enrollmentId) &&
+          isValidTrainingEnrollment(incoming(), companyId, enrollmentId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyLeadershipOrSupervisor(companyId) || isSuperAdmin());
+        allow update: if isValidTrainingEnrollment(incoming(), companyId, enrollmentId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().employeeId == existing().employeeId &&
+          incoming().assignedBy == existing().assignedBy &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (
+              isCompanyActiveMember(companyId) &&
+              existing().linkedEmployeeUserId == request.auth.uid &&
+              existing().status != 'cancelled' &&
+              incoming().status in ['accepted', 'in_progress', 'completed'] &&
+              incoming().verificationStatus in ['not_submitted', 'pending_verification'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'progressPercent', 'startedAt', 'completedAt',
+                'acknowledgedAt', 'employeeFeedback', 'employeeRating',
+                'certificateStoragePath', 'certificateFileName',
+                'verificationStatus', 'updatedAt'
+              ])
+            ) ||
+            (
+              isCompanyLeadershipOrSupervisor(companyId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'courseId', 'courseTitle', 'courseTitleAr', 'provider', 'category',
+                'deliveryMethod', 'linkedEmployeeUserId', 'departmentId', 'branchId',
+                'positionId', 'managerUid', 'idpId', 'dueDate', 'status',
+                'progressPercent', 'startedAt', 'completedAt', 'costAmount',
+                'certificateStoragePath', 'certificateFileName',
+                'verificationStatus', 'verifiedBy', 'verifiedAt', 'verifierComment', 'updatedAt'
+              ])
+            ) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      // =========================================================
+      // Phase 3.4 — Talent & Retention Intelligence Collections
+      // =========================================================
+
+      match /talentMatrixConfigs/{configId} {
+        allow read: if isCompanyActiveMember(companyId) || isSuperAdmin();
+        allow create: if isValidId(configId) &&
+          isValidTalentMatrixConfig(incoming(), companyId, configId) &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyAdmin(companyId) || isSuperAdmin());
+        allow update: if isValidTalentMatrixConfig(incoming(), companyId, configId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          (isCompanyAdmin(companyId) || isSuperAdmin());
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      match /talentAssessments/{assessmentId} {
+        allow read: if isCompanyLeadershipOrSupervisor(companyId) ||
+          (isCompanyActiveMember(companyId) &&
+            existing().linkedEmployeeUserId == request.auth.uid &&
+            existing().approvalStatus == 'hr_approved') ||
+          isSuperAdmin();
+        allow create: if isValidId(assessmentId) &&
+          isValidTalentAssessment(incoming(), companyId, assessmentId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            isCompanyAdmin(companyId) ||
+            (isCompanyLeadershipOrSupervisor(companyId) && incoming().approvalStatus in ['draft', 'pending_hr_approval']) ||
+            isSuperAdmin()
+          );
+        allow update: if isValidTalentAssessment(incoming(), companyId, assessmentId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().employeeId == existing().employeeId &&
+          incoming().periodId == existing().periodId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isCompanyAdmin(companyId) ||
+            (
+              isCompanyLeadershipOrSupervisor(companyId) &&
+              existing().approvalStatus != 'hr_approved' &&
+              incoming().approvalStatus in ['draft', 'pending_hr_approval'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'linkedEmployeeUserId', 'departmentId', 'branchId', 'positionId', 'jobFamily', 'jobLevel',
+                'employmentStatus', 'managerEmployeeId', 'performanceScore', 'performanceBand',
+                'performanceSourceEvalIds', 'performanceEvidenceNotes', 'potentialScore', 'potentialBand',
+                'potentialSignals', 'potentialEvidenceCount', 'potentialInsufficientReasons',
+                'computedBoxKey', 'finalBoxKey', 'promotionReadiness', 'requiresAdditionalDevelopment',
+                'manualOverrideApplied', 'overrideReason', 'overrideBy', 'overrideByName', 'overrideAt',
+                'approvalStatus', 'evidenceSnapshot', 'updatedAt'
+              ])
+            ) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      match /successionPlans/{planId} {
+        allow read: if isCompanyManager(companyId) || isSuperAdmin();
+        allow create: if isValidId(planId) &&
+          isValidSuccessionPlan(incoming(), companyId, planId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyManager(companyId) || isSuperAdmin());
+        allow update: if isValidSuccessionPlan(incoming(), companyId, planId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().positionId == existing().positionId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (isCompanyManager(companyId) || isSuperAdmin());
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      match /retentionRecords/{recordId} {
+        allow read: if isCompanyManager(companyId) || isSuperAdmin();
+        allow create: if isValidId(recordId) &&
+          isValidRetentionRecord(incoming(), companyId, recordId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyAdmin(companyId) || isSuperAdmin());
+        allow update: if isValidRetentionRecord(incoming(), companyId, recordId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (isCompanyAdmin(companyId) || isSuperAdmin());
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      // =========================================================
+      // Phase 3.5 — AI HR Copilot, Workflow Engine & Briefings
+      // =========================================================
+
+      match /workflowEvents/{eventId} {
+        allow read: if isCompanyLeadershipOrSupervisor(companyId) ||
+          (isCompanyActiveMember(companyId) && request.auth.uid in existing().recipientUids) ||
+          isSuperAdmin();
+        allow create: if isValidId(eventId) &&
+          isValidWorkflowEvent(incoming(), companyId, eventId) &&
+          incoming().triggeredByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            isCompanyLeadershipOrSupervisor(companyId) ||
+            (isCompanyActiveMember(companyId) && request.auth.uid in incoming().recipientUids) ||
+            isSuperAdmin()
+          );
+        allow update: if isValidWorkflowEvent(incoming(), companyId, eventId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().eventKey == existing().eventKey &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isCompanyLeadershipOrSupervisor(companyId) ||
+            (isCompanyActiveMember(companyId) && request.auth.uid in existing().recipientUids && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      match /reminderConfigs/{configId} {
+        allow read: if isCompanyActiveMember(companyId) || isSuperAdmin();
+        allow create: if isValidId(configId) &&
+          isValidReminderConfig(incoming(), companyId, configId) &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            isCompanyAdmin(companyId) ||
+            (isCompanyManager(companyId) && incoming().scope == 'department_override' && 'departmentId' in incoming() && isValidId(incoming().departmentId)) ||
+            isSuperAdmin()
+          );
+        allow update: if isValidReminderConfig(incoming(), companyId, configId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().scope == existing().scope &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time && (
+            isCompanyAdmin(companyId) ||
+            (isCompanyManager(companyId) && existing().scope == 'department_override' && incoming().departmentId == existing().departmentId) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+      }
+
+      match /notificationPreferences/{prefId} {
+        allow read: if (isCompanyActiveMember(companyId) && (existing().scope == 'role_policy' || existing().userId == request.auth.uid)) ||
+          isCompanyAdmin(companyId) ||
+          isSuperAdmin();
+        allow create: if isValidId(prefId) &&
+          isValidNotificationPreference(incoming(), companyId, prefId) &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time && (
+            isCompanyAdmin(companyId) ||
+            (isCompanyActiveMember(companyId) && incoming().scope == 'user_preference' && incoming().userId == request.auth.uid && prefId == ('user_' + request.auth.uid)) ||
+            isSuperAdmin()
+          );
+        allow update: if isValidNotificationPreference(incoming(), companyId, prefId) &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().scope == existing().scope &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time && (
+            isCompanyAdmin(companyId) ||
+            (isCompanyActiveMember(companyId) && existing().scope == 'user_preference' && existing().userId == request.auth.uid && incoming().userId == existing().userId) ||
+            isSuperAdmin()
+          );
+        allow delete: if isCompanyAdmin(companyId) || (isCompanyActiveMember(companyId) && existing().userId == request.auth.uid) || isSuperAdmin();
+      }
+
+      match /managementBriefings/{briefingId} {
+        allow read: if isCompanyManager(companyId) || isSuperAdmin();
+        allow create: if isValidId(briefingId) &&
+          isValidManagementBriefing(incoming(), companyId, briefingId) &&
+          incoming().generatedBy == request.auth.uid &&
+          incoming().status == 'draft' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isCompanyManager(companyId) || isSuperAdmin());
+        allow update: if isValidManagementBriefing(incoming(), companyId, briefingId) &&
+          existing().status != 'approved' &&
+          incoming().id == existing().id &&
+          incoming().companyId == existing().companyId &&
+          incoming().generatedBy == existing().generatedBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (isCompanyManager(companyId) && incoming().status == 'draft') ||
+            (isCompanyAdmin(companyId) && incoming().status == 'approved' && incoming().approvedBy == request.auth.uid) ||
+            isSuperAdmin()
+          );
+        allow delete: if (isCompanyAdmin(companyId) && existing().status != 'approved') || isSuperAdmin();
+      }
+
+      // =========================================================
+      // Phase 4.0 — Tenant Subscription, Billing, Metering & Audited Support
+      // =========================================================
+      match /subscriptionHistory/{historyId} {
+        allow read: if isCompanyAdmin(companyId) || isPlatformStaff();
+        allow create: if isValidId(historyId) && incoming().id == historyId && incoming().companyId == companyId &&
+          incoming().keys().hasAll(['id', 'companyId', 'eventType', 'newStatus', 'actorUid', 'actorName', 'summary', 'effectiveAt', 'createdAt']) &&
+          incoming().createdAt == request.time && (
+            isPlatformBilling() ||
+            (isCompanyAdmin(companyId) && incoming().actorUid == request.auth.uid && incoming().eventType in ['trial_started', 'pending_activation', 'cancelled'])
+          );
+        allow update, delete: if false;
+      }
+
+      match /usageEvents/{eventId} {
+        allow read: if isCompanyAdmin(companyId) || isPlatformStaff();
+        allow create: if incoming().id == eventId && incoming().companyId == companyId &&
+          incoming().keys().hasAll(['id', 'companyId', 'periodKey', 'metric', 'delta', 'endpoint', 'actorUid', 'createdAt']) &&
+          incoming().delta is int && incoming().delta >= 0 &&
+          incoming().actorUid == request.auth.uid && incoming().createdAt == request.time &&
+          (isCompanyActiveMember(companyId) || isPlatformStaff());
+        allow update, delete: if false;
+      }
+
+      match /billingInvoices/{invoiceId} {
+        allow read: if isCompanyAdmin(companyId) || isPlatformStaff();
+        allow create: if isValidId(invoiceId) && isValidBillingInvoice(incoming(), companyId, invoiceId) &&
+          incoming().createdAt == request.time && incoming().updatedAt == request.time && (
+            isPlatformBilling() ||
+            (isCompanyAdmin(companyId) && incoming().status == 'issued' && incoming().paymentMode == 'manual' && incoming().documentType == 'invoice')
+          );
+        allow update: if isPlatformBilling() && isValidBillingInvoice(incoming(), companyId, invoiceId) &&
+          incoming().id == existing().id && incoming().companyId == existing().companyId &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      match /paymentRecords/{paymentId} {
+        allow read: if isCompanyAdmin(companyId) || isPlatformStaff();
+        allow create: if isValidId(paymentId) && isValidPaymentRecord(incoming(), companyId, paymentId) &&
+          incoming().createdAt == request.time && incoming().updatedAt == request.time && (
+            isPlatformBilling() ||
+            (isCompanyAdmin(companyId) && incoming().createdBy == request.auth.uid && incoming().status == 'pending_verification' && incoming().paymentMode == 'manual')
+          );
+        allow update: if isPlatformBilling() && isValidPaymentRecord(incoming(), companyId, paymentId) &&
+          incoming().id == existing().id && incoming().companyId == existing().companyId &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      match /subscriptionRequests/{requestId} {
+        allow read: if isCompanyAdmin(companyId) || isPlatformStaff();
+        allow create: if isValidId(requestId) && incoming().id == requestId && incoming().companyId == companyId &&
+          incoming().keys().hasAll(['id', 'companyId', 'companyName', 'requestedByUid', 'requestedByName', 'requestType', 'currentPlanId', 'status', 'createdAt', 'updatedAt']) &&
+          incoming().createdAt == request.time && incoming().updatedAt == request.time && (
+            isPlatformBilling() ||
+            (isCompanyAdmin(companyId) && incoming().requestedByUid == request.auth.uid && incoming().status == 'pending')
+          );
+        allow update: if incoming().id == existing().id && incoming().companyId == existing().companyId &&
+          incoming().requestedByUid == existing().requestedByUid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+            isPlatformBilling() ||
+            (isCompanyAdmin(companyId) && existing().status == 'pending' && incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
+        allow delete: if false;
+      }
+
+      match /supportAccessGrants/{grantId} {
+        allow read: if isCompanyAdmin(companyId) || isPlatformStaff();
+        allow create: if isPlatformRole(['platform_owner', 'platform_admin', 'support_admin']) &&
+          isValidId(grantId) && incoming().id == grantId && incoming().companyId == companyId &&
+          incoming().keys().hasAll(['id', 'companyId', 'companyName', 'supportAdminUid', 'supportAdminEmail', 'authorizedByUid', 'authorizedByName', 'scope', 'purpose', 'expiresAt', 'status', 'createdAt', 'updatedAt']) &&
+          incoming().status == 'active' && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if incoming().id == existing().id && incoming().companyId == existing().companyId &&
+          incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+            isPlatformRole(['platform_owner', 'platform_admin', 'support_admin']) ||
+            (isCompanyAdmin(companyId) && incoming().status == 'revoked' && incoming().revokedBy == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revokedBy', 'revokedAt', 'updatedAt']))
+          );
+        allow delete: if false;
+      }
+
+      // =========================================================
+      // Phase 4.2 — Strategic Workforce Planning, Cost & Scenarios
+      // =========================================================
+      match /workforceForecastModels/{modelId} {
+        allow read: if isCompanyManager(companyId) || isSuperAdmin();
+        allow create: if isValidId(modelId) && (isCompanyAdmin(companyId) || isSuperAdmin()) &&
+          incoming().id == modelId && incoming().companyId == companyId &&
+          incoming().horizonYears in [1, 3, 5] && incoming().updatedBy == request.auth.uid &&
+          incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if (isCompanyAdmin(companyId) || isSuperAdmin()) &&
+          incoming().id == existing().id && incoming().companyId == existing().companyId &&
+          incoming().createdAt == existing().createdAt && incoming().horizonYears in [1, 3, 5] &&
+          incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
+        allow delete: if (isCompanyAdmin(companyId) && existing().status != 'approved') || isSuperAdmin();
+      }
+
+      match /workforceCostPlans/{costPlanId} {
+        allow read, delete: if isCompanyAdmin(companyId) || isSuperAdmin();
+        allow create: if isValidId(costPlanId) && (isCompanyAdmin(companyId) || isSuperAdmin()) &&
+          incoming().id == costPlanId && incoming().companyId == companyId &&
+          incoming().updatedBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if (isCompanyAdmin(companyId) || isSuperAdmin()) &&
+          incoming().id == existing().id && incoming().companyId == existing().companyId &&
+          incoming().createdAt == existing().createdAt && incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
+      }
+
+      match /workforceScenarios/{scenarioId} {
+        allow read: if isCompanyManager(companyId) || isSuperAdmin();
+        allow create: if isValidId(scenarioId) && (isCompanyManager(companyId) || isSuperAdmin()) &&
+          incoming().id == scenarioId && incoming().companyId == companyId &&
+          incoming().createdBy == request.auth.uid && incoming().updatedBy == request.auth.uid &&
+          incoming().status == 'draft' && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if existing().status != 'archived' &&
+          incoming().id == existing().id && incoming().companyId == existing().companyId &&
+          incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt &&
+          incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time && (
+            isSuperAdmin() ||
+            (isCompanyManager(companyId) && (
+              getCompanyMember(companyId).role != 'dept_manager' ||
+              (existing().status != 'approved' && incoming().status in ['draft', 'under_review'])
+            ))
+          );
+        allow delete: if (isCompanyAdmin(companyId) && existing().status == 'draft') || isSuperAdmin();
+      }
+
+      // =========================================================
+      // Phase 4.1 & 4.2 — Strategic Snapshots & Enterprise Integrations
+      // =========================================================
+      match /{phase4Subcol}/{itemId} {
+        allow read: if (
+          phase4Subcol in ['workforceScenarioVersions', 'strategicPlanSnapshots'] &&
+          (isCompanyManager(companyId) || isSuperAdmin())
+        ) || (
+          isPhase4AdminSubcol(phase4Subcol) &&
+          (isCompanyAdmin(companyId) || isSuperAdmin())
+        );
+
+        allow create: if isValidId(itemId) && incoming().companyId == companyId && (
+          (phase4Subcol == 'workforceScenarioVersions' && incoming().id == itemId && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && (isCompanyManager(companyId) || isSuperAdmin())) ||
+          ((isCompanyAdmin(companyId) || isSuperAdmin()) && (
+            (phase4Subcol == 'strategicPlanSnapshots' && incoming().id == itemId && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time) ||
+            (phase4Subcol == 'apiKeys' && incoming().createdBy == request.auth.uid) ||
+            (phase4Subcol != 'strategicPlanSnapshots' && phase4Subcol != 'apiKeys' && isPhase4AdminSubcol(phase4Subcol))
+          ))
+        );
+
+        allow update: if (isCompanyAdmin(companyId) || isSuperAdmin()) &&
+          isPhase4AdminSubcol(phase4Subcol) &&
+          incoming().companyId == existing().companyId &&
+          (phase4Subcol != 'apiKeys' || incoming().createdBy == existing().createdBy);
+
+        allow delete: if phase4Subcol in ['integrationConnectors', 'webhooks', 'ssoConfig', 'erpConfig', 'lmsConfigs', 'workforceCostSummaries'] &&
+          (isCompanyAdmin(companyId) || isSuperAdmin());
+      }
+    }
+  }
+}

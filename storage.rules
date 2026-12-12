@@ -1,0 +1,12 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Phase 5.0.3 — Strict Backend-Mediated Storage Architecture
+    // All storage read, write, upload, download, and delete operations are mediated exclusively
+    // through authenticated backend Express endpoints (/api/storage/upload, /api/storage/download, /api/storage/object).
+    // Direct client access to Firebase Storage is disabled by default.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
